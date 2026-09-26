@@ -401,24 +401,32 @@ class Task(LightningModule):
         return min_dcf, min_c_det_threshold
 
     def on_validation_epoch_end(self):
-        num_gpus = torch.cuda.device_count()
-        # Gather eval_vectors from all DDP ranks.
-        all_eval_vectors = [None for _ in range(num_gpus)]
-        dist.all_gather_object(all_eval_vectors, self.eval_vectors)
+        # DDP gathers are needed only for the multi-GPU paper route.  The
+        # single-GPU validation path must not call collectives without an
+        # initialized process group.
+        distributed = dist.is_available() and dist.is_initialized()
+        if distributed:
+            num_ranks = dist.get_world_size()
+            all_eval_vectors = [None for _ in range(num_ranks)]
+            dist.all_gather_object(all_eval_vectors, self.eval_vectors)
 
-        all_index_mappings = [None for _ in range(num_gpus)]
-        dist.all_gather_object(all_index_mappings, self.index_mapping)
+            all_index_mappings = [None for _ in range(num_ranks)]
+            dist.all_gather_object(all_index_mappings, self.index_mapping)
 
-        # Bug-fix: each rank's batch_idx is local; need offset by cumulative
-        # vectors from earlier ranks before merging into the global mapping.
-        index_mapping = {}
-        offset = 0
-        for gpu_vectors, gpu_mapping in zip(all_eval_vectors, all_index_mappings):
-            for path, local_idx in gpu_mapping.items():
-                index_mapping[path] = offset + local_idx
-            offset += len(gpu_vectors)
+            # Each rank's batch_idx is local; offset by earlier ranks.
+            index_mapping = {}
+            offset = 0
+            for gpu_vectors, gpu_mapping in zip(
+                all_eval_vectors, all_index_mappings
+            ):
+                for path, local_idx in gpu_mapping.items():
+                    index_mapping[path] = offset + local_idx
+                offset += len(gpu_vectors)
+            eval_vectors = np.vstack(all_eval_vectors)
+        else:
+            index_mapping = self.index_mapping
+            eval_vectors = np.vstack(self.eval_vectors)
 
-        eval_vectors = np.vstack(all_eval_vectors)
         eval_vectors = eval_vectors - np.mean(eval_vectors, axis=0)
         labels, scores = self.similarity_score(self.trials, index_mapping, eval_vectors)
         EER, threshold = self.compute_eer(labels, scores)
@@ -488,12 +496,17 @@ def cli_main():
         args.devices if args.devices is not None else config.get("devices", 4)
     )
     smoke_mode = args.smoke_steps > 0
-    trainer = Trainer(
-        strategy=DDPStrategy(
+    strategy = (
+        DDPStrategy(
             find_unused_parameters=True,
             gradient_as_bucket_view=True,
             static_graph=False,
-        ),
+        )
+        if requested_devices > 1
+        else "auto"
+    )
+    trainer = Trainer(
+        strategy=strategy,
         accelerator="gpu",
         devices=requested_devices,
         max_epochs=config['epochs'],
