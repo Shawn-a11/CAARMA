@@ -1,0 +1,78 @@
+model: "MFA-CONFORMER"
+protocol: "vox1"
+features: "Fbank"
+augmentations:
+  add_noise: false
+  add_reverb: false
+  drop_freq: false
+  drop_chunk: false
+
+dataset: "${CAARMA_TRAIN_MANIFEST}"
+trial_path: "${CAARMA_TRIAL_PATH}"
+root: "${CAARMA_VOX1_EVAL_ROOT}"
+save_dir: "${CAARMA_RUN_ROOT}/vox1_3p11_full_crp_single_gpu_${SLURM_JOB_ID}/checkpoints"
+hubert_cache_dir: "${CAARMA_HUBERT_CACHE}"
+hubert_model_name: "facebook/hubert-large-ls960-ft"
+
+USE_WANDB: false
+criterion: "AMSoftmaxGAN"
+init_lr: 0.002
+discriminator_lr: 0.0002
+epochs: 30
+weight_decay: 0.0000001
+warmup_step: 2000
+lr_decay_after_epoch: 16
+lr_decay_gamma: 0.5
+batch_size: 200
+num_workers: 4
+second: 3
+do_augmentation: false
+num_spk: 1211
+mixup: true
+embedding_dim: 192
+am_margin: 0.2
+am_scale: 30
+freeze_hubert: false
+lambda_adv_init: 0.25
+lambda_adv_floor: 0.0001
+lambda_adv_cap: 0.01
+lambda_adv_mode: "dynamic"
+lambda_adv_fixed: 0.05
+lambda_adv_pretrain: 0.0005
+gan_schedule: "paired"
+pretrain_epochs: 15
+pretrain_g_steps: 5
+checkpoint_path: "None"
+save_top_k: 3
+devices: 1
+num_nodes: 1
+precision: "16-mixed"
+sync_batchnorm: false
+seed: 42
+previous_full_result_job: 44709891
+tuning_protocol: "table2_id6_full309_single_gpu_physical_batch200_lr2e3_warmup2000_decay_e16"
+title: "vox1_3p11_full_crp_single_gpu"
+initialization: "from_scratch"
+experiment_branch: "exp/psc/vox1/3p11-full-crp-single-gpu"
+crp:
+  pair_strategy: "crp"
+  crp_alpha: 1.0
+  crp_topk: 4
+  reuse_policy: "popularity"
+  reuse_power: 1.0
+  candidate_pool: "topk"
+  source_policy: "fresh_both"
+  observations_per_visit: 1
+  visit_stride: 1
+  source_history_size: 4
+  fresh_start_epoch: 1
+  bank_size: 10
+  max_factor: 4
+  interpolation: "lerp"
+  t: 0.5
+  prototype_init: "xavier"
+budget:
+  gpus: 1
+  wall_hours: 20
+  max_gpu_hours: 20
+  storage_gb: 12
