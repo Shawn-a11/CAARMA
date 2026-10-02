@@ -31,7 +31,8 @@ export CAARMA_RUN_DIR="$CAARMA_RUN_ROOT/vox1_3p11_full_crp_single_gpu_${SLURM_JO
 export CAARMA_SCRATCH_RUN_DIR="$CAARMA_RUN_DIR"
 mkdir -p "$CAARMA_RUN_DIR/checkpoints"
 
-test "${CAARMA_METHOD_COMMIT:?}" = "$(git rev-parse HEAD)"
+test -f .caarma_commit
+test "${CAARMA_METHOD_COMMIT:?}" = "$(tr -d '\n' < .caarma_commit)"
 echo "Vox1 Full CAARMA 3.11 schedule + professor-corrected fresh-both CRP R1"
 echo "Control: Job 44709891; lr=2e-3; warmup=2000; decay=0.5 at epoch 16"
 echo "Single GPU; physical/global batch=200; 30 epochs; 20 GPU-hour ceiling"

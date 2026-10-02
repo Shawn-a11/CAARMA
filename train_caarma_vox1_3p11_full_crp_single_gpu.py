@@ -52,10 +52,20 @@ def write_json(path, payload):
 
 
 def source_identity(expected_commit):
-    actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    repo_root = Path.cwd()
+    marker = repo_root / ".caarma_commit"
+    if marker.is_file():
+        actual = marker.read_text(encoding="utf-8").strip()
+        if actual != expected_commit:
+            raise RuntimeError(f"Source commit mismatch: expected {expected_commit}, got {actual}")
+        return actual
+    try:
+        actual = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError("Missing .caarma_commit and Git metadata") from error
     if actual != expected_commit:
         raise RuntimeError(f"Source commit mismatch: expected {expected_commit}, got {actual}")
-    dirty = subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
     if dirty:
         raise RuntimeError(f"Staged repository is dirty:\n{dirty}")
     return actual

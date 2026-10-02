@@ -10,7 +10,7 @@ import torch
 from criterion.amsoftmax_mix_gan import amsoftmax_gan
 from helper.config_utils import load_experiment_config
 from tools.fresh_crp_loss import FreshCRPLoss
-from train_caarma_vox1_3p11_full_crp_single_gpu import BRANCH, CRP, validate_config
+from train_caarma_vox1_3p11_full_crp_single_gpu import BRANCH, CRP, source_identity, validate_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +32,14 @@ class ThreePointElevenCRPTests(unittest.TestCase):
         self.assertEqual(config["lr_decay_after_epoch"], 16)
         self.assertEqual(config["crp"], CRP)
         self.assertEqual(config["crp"]["source_policy"], "fresh_both")
+
+    def test_archive_identity_marker_without_git(self):
+        commit = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".caarma_commit").write_text(commit + "\n", encoding="utf-8")
+            with patch("train_caarma_vox1_3p11_full_crp_single_gpu.Path.cwd", return_value=root):
+                self.assertEqual(source_identity(commit), commit)
 
     def test_real_loss_rng_and_synthetic_cache(self):
         control = amsoftmax_gan(4, 8)
