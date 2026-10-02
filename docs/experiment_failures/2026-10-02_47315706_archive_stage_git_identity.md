@@ -41,3 +41,11 @@ identity validation from an archive directory without Git metadata.
 The original JobID, log paths, and this incident are retained. A retry must
 use a new clean commit, refreshed source hashes, a new staged repository, and
 a new review receipt; this failed run is not treated as training evidence.
+
+## Retry tracking
+
+- Repaired commit: `2348e9bb3ac1376b02ea957d5694a443ebc4e097`.
+- Fresh staged repository: `/jet/home/sge2/caarma_jobs/vox1-3p11-full-crp-single-gpu-fix-2348e9b`.
+- Replacement Job `47332693` was submitted with the new review receipt and is
+  currently `PENDING (Priority)`. No replacement log exists yet, so the
+  failing launch stage is not yet marked resolved.

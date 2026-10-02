@@ -93,10 +93,17 @@ class FreshCRPLoss(amsoftmax_gan):
     def forward(self, x, label=None, flagSyn=False):
         if self.source_paths is None:
             raise RuntimeError("Call begin_batch before fresh CRP loss")
+        current_paths = self.state.normalise_source_ids(
+            self.source_paths, len(label), required=True
+        )
         if self.cache is None:
             self._generate(x, label)
-        if self.cache["x"] is not x or not torch.equal(self.cache["labels"], label):
+        if (self.cache["paths"] != current_paths
+                or not torch.equal(self.cache["labels"], label)):
             raise RuntimeError("CRP cache crossed a physical batch")
+        # The discriminator and generator each re-encode the same loader batch.
+        # Keep one synthetic plan for both phases, but bank the latest real view.
+        self.cache["x"] = x
         synthetic = self.cache["synthetic"]
         if flagSyn:
             weights = self.cache["weights"] if self.cache["bootstrap"] else self.W_syn[:, self.cache["columns"]]

@@ -61,6 +61,27 @@ class ThreePointElevenCRPTests(unittest.TestCase):
         _, _, second = method(x, labels, flagSyn=True)
         self.assertIs(first, second)
 
+    def test_same_physical_batch_allows_distinct_g_and_d_embeddings(self):
+        loss = FreshCRPLoss(4, 8)
+        loss.state.rebuild_pairing(loss.W)
+        loss.state.lifecycle_epoch = 1
+        bank_labels = torch.arange(8).repeat(10)
+        loss.state.update_bank(
+            torch.randn(80, 4), bank_labels,
+            [f"{int(speaker)}/bank-{i}" for i, speaker in enumerate(bank_labels)],
+        )
+        labels = torch.arange(8)
+        paths = [f"{int(speaker)}/current" for speaker in labels]
+        loss.begin_batch(paths)
+        discriminator_embedding = torch.randn(8, 4)
+        generator_embedding = torch.randn(8, 4)
+        _, _, synthetic_d = loss(discriminator_embedding, labels)
+        _, _, synthetic_g = loss(generator_embedding, labels)
+        self.assertIs(synthetic_d, synthetic_g)
+        with self.assertRaisesRegex(RuntimeError, "crossed a physical batch"):
+            loss(generator_embedding, labels.roll(1))
+        loss.end_batch(True)
+
     def test_fresh_sources_and_state_roundtrip(self):
         loss = FreshCRPLoss(4, 8)
         loss.state.rebuild_pairing(loss.W)
