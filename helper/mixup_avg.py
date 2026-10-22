@@ -1,6 +1,6 @@
 import torch 
 
-def mixup_data_euc_avg(x, W, labels):
+def mixup_data_euc_avg(x, W, labels, bank=None, samples_per_class=1):
     batch_size = x.size()[0]
     labelmix = torch.zeros(batch_size, dtype=torch.int64) 
     index = []
@@ -39,7 +39,19 @@ def mixup_data_euc_avg(x, W, labels):
         y_mix[i] = newlabel[dictidx]
         index.append(lst_labels.index(l2))
     x_mix = 0.5*(x + x[index,:])
-    
+    if samples_per_class > 1 and bank is not None:
+        # More samples per synthetic class: also mix each anchor with up to
+        # samples_per_class - 1 stored (detached) embeddings of its partner.
+        extra_x, extra_y = [], []
+        for i in range(batch_size):
+            l2 = dic_spk[labels[i].item()]
+            for stored in list(bank.get(l2, ()))[-(samples_per_class - 1):]:
+                extra_x.append(0.5 * (x[i] + stored.to(device=x.device, dtype=x.dtype)))
+                extra_y.append(y_mix[i])
+        if extra_x:
+            x_mix = torch.cat([x_mix, torch.stack(extra_x)], dim=0)
+            y_mix = torch.cat([y_mix, torch.stack(extra_y)], dim=0)
+
     x_combined = x_mix
     w_combined = w_mix[:, 0:labelid].to(x.device)
     y_combined = y_mix.to(x.device)
