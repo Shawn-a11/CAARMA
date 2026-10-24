@@ -51,14 +51,17 @@ seed: 42
 control_result_job: 44671054
 previous_full_result_job: 44075531
 tuning_protocol: "lr2e3_warmup2000_single_decay_e16"
-title: "vox1_3p11_synth_k5_psc"
-experiment_branch: "exp/psc/vox1/3p11-synth-k5-20261022"
+title: "vox1_3p11_pk10x5_first_psc"
+experiment_branch: "exp/psc/vox1/3p11-pk10x5-20261024"
 full_control_job: 44709891
 mfa_baseline_job: 44671054
-synthetic_samples_per_class: 5
+sampler: "pk"
+pk_speakers_per_batch: 10
+pk_utterances_per_speaker: 5
+synthetic_anchor_policy: "first_per_speaker"
 method:
-  synthetic_samples_per_class: 5
-  extra_samples: "anchor mixed with up to K-1 stored detached embeddings of its partner speaker"
-  bank: "per-speaker deque of the last K-1 detached embeddings, updated once per step (flagSyn call)"
+  sampler: "pk 10 speakers x 5 utterances per local batch"
+  synthetic_anchor_policy: "first_per_speaker"
+  samples_per_synthetic_class: 1
   g_step_split: "real/synthetic discriminator split at the synthetic count"
-  unchanged: "data sampling, HuBERT-D, schedule, losses, scoring"
+  unchanged: "mixup partner rule, HuBERT-D, schedule, losses, scoring"

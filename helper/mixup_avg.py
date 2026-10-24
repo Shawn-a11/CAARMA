@@ -1,6 +1,6 @@
 import torch 
 
-def mixup_data_euc_avg(x, W, labels, bank=None, samples_per_class=1):
+def mixup_data_euc_avg(x, W, labels, bank=None, samples_per_class=1, anchor_policy="all"):
     batch_size = x.size()[0]
     labelmix = torch.zeros(batch_size, dtype=torch.int64) 
     index = []
@@ -39,6 +39,13 @@ def mixup_data_euc_avg(x, W, labels, bank=None, samples_per_class=1):
         y_mix[i] = newlabel[dictidx]
         index.append(lst_labels.index(l2))
     x_mix = 0.5*(x + x[index,:])
+    if anchor_policy == "first_per_speaker":
+        # Control arm: keep only each speaker's first anchor, so every synthetic
+        # class has one sample even when a batch holds several utterances per speaker.
+        keep = [i for i in range(batch_size) if lst_labels.index(lst_labels[i]) == i]
+        x_mix, y_mix = x_mix[keep], y_mix[keep]
+    elif anchor_policy != "all":
+        raise ValueError(f"Unknown anchor_policy {anchor_policy!r}")
     if samples_per_class > 1 and bank is not None:
         # More samples per synthetic class: also mix each anchor with up to
         # samples_per_class - 1 stored (detached) embeddings of its partner.

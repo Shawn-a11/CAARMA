@@ -1,0 +1,67 @@
+model: "MFA-CONFORMER"
+features: "Fbank"
+augmentations:
+  add_noise: false
+  add_reverb: false
+  drop_freq: false
+  drop_chunk: false
+
+dataset: "${CAARMA_TRAIN_MANIFEST}"
+trial_path: "${CAARMA_TRIAL_PATH}"
+root: "${CAARMA_VOX1_EVAL_ROOT}"
+save_dir: "${CAARMA_RUN_DIR}/checkpoints"
+hubert_cache_dir: "${CAARMA_HUBERT_CACHE}"
+hubert_model_name: "facebook/hubert-large-ls960-ft"
+
+USE_WANDB: false
+criterion: "AMSoftmaxGAN"
+init_lr: 0.002
+discriminator_lr: 0.0002
+epochs: 30
+weight_decay: 0.0000001
+warmup_step: 2000
+lr_decay_after_epoch: 16
+lr_decay_gamma: 0.5
+batch_size: 50
+num_workers: 4
+second: 3
+do_augmentation: false
+num_spk: "auto"
+mixup: true
+embedding_dim: 192
+am_margin: 0.2
+am_scale: 30
+freeze_hubert: false
+lambda_adv_init: 0.25
+lambda_adv_floor: 0.0001
+lambda_adv_cap: 0.01
+lambda_adv_mode: "dynamic"
+lambda_adv_fixed: 0.05
+lambda_adv_pretrain: 0.0005
+gan_schedule: "paired"
+pretrain_epochs: 15
+pretrain_g_steps: 5
+checkpoint_path: "None"
+save_top_k: 3
+devices: 4
+num_nodes: 1
+precision: "16-mixed"
+sync_batchnorm: false
+seed: 42
+control_result_job: 44671054
+previous_full_result_job: 44075531
+tuning_protocol: "lr2e3_warmup2000_single_decay_e16"
+title: "vox1_3p11_pk10x5_all_psc"
+experiment_branch: "exp/psc/vox1/3p11-pk10x5-20261024"
+full_control_job: 44709891
+mfa_baseline_job: 44671054
+sampler: "pk"
+pk_speakers_per_batch: 10
+pk_utterances_per_speaker: 5
+synthetic_anchor_policy: "all"
+method:
+  sampler: "pk 10 speakers x 5 utterances per local batch"
+  synthetic_anchor_policy: "all"
+  samples_per_synthetic_class: 5
+  g_step_split: "real/synthetic discriminator split at the synthetic count"
+  unchanged: "mixup partner rule, HuBERT-D, schedule, losses, scoring"

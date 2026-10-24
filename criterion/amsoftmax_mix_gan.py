@@ -11,7 +11,8 @@ from .utils import accuracy
 from helper.mixup_avg import mixup_data_euc_avg
 
 class amsoftmax_gan(nn.Module):
-    def __init__(self, embedding_dim, num_classes, margin=0.2, scale=30, samples_per_class=1, **kwargs):
+    def __init__(self, embedding_dim, num_classes, margin=0.2, scale=30, samples_per_class=1,
+                 synthetic_anchor_policy="all", **kwargs):
         super(amsoftmax_gan, self).__init__()
 
         # samples_per_class=1 is the original CAARMA (one synthetic sample per anchor).
@@ -19,6 +20,8 @@ class amsoftmax_gan(nn.Module):
         # speaker so each synthetic class gets extra samples. Rank-local is fine:
         # synthetic class ids only live inside one batch.
         self.samples_per_class = int(samples_per_class)
+        # "all" is the original; "first_per_speaker" keeps one anchor per speaker.
+        self.synthetic_anchor_policy = synthetic_anchor_policy
         self.synthetic_bank = {}
 
         self.m = margin
@@ -37,9 +40,11 @@ class amsoftmax_gan(nn.Module):
         assert x.size()[0] == label.size()[0]
         assert x.size()[1] == self.in_feats
         synthetic_embeddings,  y_combined , w_combined = mixup_data_euc_avg(
-            x, self.W, label, bank=self.synthetic_bank, samples_per_class=self.samples_per_class
+            x, self.W, label, bank=self.synthetic_bank, samples_per_class=self.samples_per_class,
+            anchor_policy=self.synthetic_anchor_policy,
             )
         self.last_synthetic_rows = synthetic_embeddings.shape[0]
+        self.last_synthetic_classes = w_combined.shape[1]
         if flagSyn and self.samples_per_class > 1:
             # The flagSyn call happens once per training step (G step), after the
             # D step and the first G call used the same bank state; update here.
