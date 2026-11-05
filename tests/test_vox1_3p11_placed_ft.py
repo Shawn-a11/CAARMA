@@ -195,6 +195,21 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn("HubertModel", launcher)
             subprocess.run(["bash", "-n", str(path)], check=True)
 
+    def test_fp32_check_counts_fp16_overflow_and_scores_in_float64(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_fixture(tmp, "none")
+            task = fixture_task(config)
+        root = config["root"]
+        paths = sorted({p for t in task.trials for p in t[1:]})
+        mapping = {os.path.normpath(os.path.join(root, p)): i for i, p in enumerate(paths)}
+        rng = np.random.default_rng(0)
+        base = rng.standard_normal((len(paths), 192))
+        small = task.fp32_check(base.astype(np.float16), mapping)
+        large = task.fp32_check((base * 400).astype(np.float16), mapping)
+        self.assertEqual((small["fp16_norm_overflow"], large["fp16_norm_overflow"]), (0, len(paths)))
+        self.assertAlmostEqual(small["cosine_eer_fp32"], large["cosine_eer_fp32"], places=6)
+        self.assertTrue(np.isfinite(large["cosine_eer_fp32"]))
+
     def test_initial_validation_gate(self):
         self.assertEqual(ft.check_initial_eer([{"cosine_eer": 3.10}])["status"], "PASS")
         with self.assertRaises(RuntimeError):
@@ -252,7 +267,9 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(best["method"], ft.method_for(arm))
             self.assertEqual(last["epoch"], 1)
             header = (out / "metrics" / "version_0" / "metrics.csv").read_text().splitlines()[0]
-            self.assertIn("am_loss", header)
+            for column in ("am_loss", "cosine_eer", "cosine_eer_fp32", "fp16_norm_overflow"):
+                self.assertIn(column, header)
+            self.assertEqual(initial[0]["fp16_norm_overflow"], 0.0)
             self.assertEqual("syn_loss" in header, arm != "none")
         return counts
 

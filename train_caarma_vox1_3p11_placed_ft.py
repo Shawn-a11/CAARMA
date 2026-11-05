@@ -182,6 +182,35 @@ class Task(control.Task):
         self.log("total_loss", total, prog_bar=True, sync_dist=False)
         return total
 
+    def on_validation_epoch_end(self):
+        # Source AMP scoring first (cosine_eer, the protocol metric), then the same embeddings in float64: fp16
+        # centred norms above about 256 overflow and the source scorer then returns a silent 0 (ledger: 49935204,
+        # 45872016, 45872018). Selection stays on cosine_eer; the fp32 EER and the overflow count are logged beside it.
+        super().on_validation_epoch_end()
+        vectors, mapping = self.eval_vectors, self.index_mapping
+        if dist.is_available() and dist.is_initialized():
+            all_vectors, all_mappings = [None] * dist.get_world_size(), [None] * dist.get_world_size()
+            dist.all_gather_object(all_vectors, vectors)
+            dist.all_gather_object(all_mappings, mapping)
+            mapping, offset = {}, 0
+            for rank_vectors, rank_mapping in zip(all_vectors, all_mappings):
+                mapping.update({path: offset + index for path, index in rank_mapping.items()})
+                offset += len(rank_vectors)
+            vectors = [vector for rank_vectors in all_vectors for vector in rank_vectors]
+        record = self.fp32_check(np.vstack(vectors), mapping)
+        self.log("cosine_eer_fp32", record["cosine_eer_fp32"], sync_dist=True)
+        self.log("fp16_norm_overflow", float(record["fp16_norm_overflow"]), sync_dist=True)
+        if self.trainer.is_global_zero:
+            print("FT_VALIDATION " + json.dumps({"epoch": self.current_epoch, **record}), flush=True)
+
+    def fp32_check(self, raw, mapping):
+        with np.errstate(over="ignore", invalid="ignore"):
+            overflow = int((~np.isfinite(np.linalg.norm(raw - np.mean(raw, axis=0), axis=1))).sum())
+        wide = raw.astype(np.float64)
+        labels, scores = self.similarity_score(self.trials, mapping, wide - wide.mean(axis=0))
+        eer, _ = self.compute_eer(labels, scores)
+        return {"dtype": str(raw.dtype), "cosine_eer_fp32": eer * 100, "fp16_norm_overflow": overflow}
+
     def on_save_checkpoint(self, checkpoint):
         checkpoint["method"] = method_for(self.config["ft_arm"])
 
@@ -299,7 +328,9 @@ def trainer_for(config, out, callback):
 
 def check_initial_eer(metrics):
     eer = float(metrics[0]["cosine_eer"])
-    record = {"cosine_eer": eer, "expected": INIT_EER, "tolerance": INIT_TOLERANCE,
+    record = {"cosine_eer": eer, "cosine_eer_fp32": float(metrics[0].get("cosine_eer_fp32", float("nan"))),
+              "fp16_norm_overflow": float(metrics[0].get("fp16_norm_overflow", float("nan"))),
+              "expected": INIT_EER, "tolerance": INIT_TOLERANCE,
               "status": "PASS" if abs(eer - INIT_EER) <= INIT_TOLERANCE else "FAIL"}
     print("FT_INITIAL_VALIDATION " + json.dumps(record), flush=True)
     if record["status"] != "PASS":
