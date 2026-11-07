@@ -152,7 +152,8 @@ class LossTests(unittest.TestCase):
 class IdentityFileTests(unittest.TestCase):
     def test_files_hashes_and_geometry(self):
         loaded = {}
-        for arm, (path, digest) in ft.IDENTITY_FILES.items():
+        for arm in ("midpoint", "placed"):  # placed_shaped: tests/test_shaped_identity_loss.py
+            path, digest = ft.IDENTITY_FILES[arm]
             self.assertEqual(ft.pk.sha256(ROOT / path), digest)
             with np.load(ROOT / path) as data:
                 loaded[arm] = {k: data[k] for k in data.files}
