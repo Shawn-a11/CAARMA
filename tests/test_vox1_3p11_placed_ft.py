@@ -1,4 +1,4 @@
-"""CPU evidence for continued training from the 3.11 checkpoint (arms none / midpoint / placed); not CUDA/DDP proof."""
+"""CPU evidence for continued training from the 3.11 checkpoint (arms none / midpoint / placed / placed_shaped); not CUDA/DDP proof."""
 
 import collections
 import os
@@ -24,6 +24,7 @@ import train_paper_aligned as control
 from criterion.amsoftmax_mix_gan import amsoftmax_gan
 from criterion.build_criterion import build_criterion
 from criterion.fixed_identity_loss import FixedIdentityLoss
+from criterion.shaped_identity_loss import ShapedIdentityLoss
 from feature.build_feature import build_feature
 from functions.dataset import Train_Dataset
 from functions.pk_sampler import DistributedPKSampler
@@ -87,7 +88,10 @@ def write_fixture(tmp, arm):
 
 def fixture_task(config):
     identity = None
-    if config["ft_arm"] != "none":
+    if config["ft_arm"] == "placed_shaped":
+        centres, _, speaker = small_identities(int(config["num_spk"]))
+        identity = ShapedIdentityLoss(centres, speaker, np.zeros(192, np.float32), **ft.SHAPED)
+    elif config["ft_arm"] != "none":
         centres, offsets, _ = small_identities(int(config["num_spk"]))
         identity = FixedIdentityLoss(centres, offsets)
     return ft.Task(build_feature(config), build_model(config, "cpu"),
@@ -181,6 +185,14 @@ class ConfigTests(unittest.TestCase):
                     ft.validate_config(dict(config, **{key: value}), self.reference)
         differ = {k for k in configs["midpoint"] if configs["midpoint"][k] != configs["placed"][k]}
         self.assertEqual(differ, {"ft_arm", "identity_file", "method", "title"})
+        shaped, placed = configs["placed_shaped"], configs["placed"]
+        differ = {k for k in set(shaped) | set(placed) if shaped.get(k) != placed.get(k)}
+        self.assertEqual(differ, {"ft_arm", "identity_file", "method", "title", "cluster_generator"})
+        for value in ({"gamma": 1.0, "sigma": 0.05, "beta": 0.25}, None):
+            with self.assertRaises(ValueError):
+                ft.validate_config(dict(shaped, cluster_generator=value), self.reference)
+        with self.assertRaises(ValueError):
+            ft.validate_config(dict(placed, cluster_generator=dict(ft.SHAPED)), self.reference)
 
     def test_launchers(self):
         for arm in ft.ARMS:
@@ -276,6 +288,9 @@ class LifecycleTests(unittest.TestCase):
     def test_placed_arm(self):
         counts = self._run("placed")
         self.assertEqual(counts, [[5] * 10] * 4)
+
+    def test_placed_shaped_arm(self):
+        self.assertEqual(self._run("placed_shaped"), [[5] * 10] * 4)
 
     def test_midpoint_arm(self):
         self.assertEqual(self._run("midpoint"), [[5] * 10] * 4)
@@ -388,10 +403,11 @@ class SourceIdentityTests(unittest.TestCase):
             (stage / ".caarma_commit").write_text(commit + "\n")
             env = {**os.environ, "GIT_CEILING_DIRECTORIES": tmp, "PYTHONPATH": str(stage)}
             probe = (f"import train_caarma_vox1_3p11_placed_ft as e; print(e.pk.source_identity({commit!r})); "
+                     "print(type(e.identity_loss_for({'ft_arm': 'placed_shaped', 'num_spk': 1211})).__name__); "
                      "print(e.identity_loss_for({'ft_arm': 'placed', 'num_spk': 1211}).centres.shape)")
             result = subprocess.run([sys.executable, "-c", probe], cwd=stage, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-            self.assertEqual(result.stdout.strip().splitlines()[-2], commit)
+            self.assertEqual(result.stdout.strip().splitlines()[-3:-1], [commit, "ShapedIdentityLoss"])
 
 
 if __name__ == "__main__":
