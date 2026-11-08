@@ -51,7 +51,7 @@ control_result_job: 44671054
 previous_full_result_job: 44075531
 tuning_protocol: lr2e3_warmup2000_single_decay_e16
 title: vox1_3p11_ft_placed_shaped_psc
-experiment_branch: exp/psc/vox1/placed-shaped-ft-20261107
+experiment_branch: exp/psc/vox1/synthetic-pipeline-20261108
 full_control_job: 44709891
 mfa_baseline_job: 44671054
 sampler: pk
@@ -68,7 +68,7 @@ method:
   removed: HuBERT-D and the mixup synthetic loss
 ft_arm: placed_shaped
 synthetic_loss_weight: 0.5
-identity_file: data/placed_identities_20261107/identities_placed_shaped.npz
+identity_file: data/placed_identities_20261105/identities_placed.npz
 init_checkpoint: /ocean/projects/cis220031p/sge2/caarma_runs/table2_id6_full309_lr2e3_decay_e16/checkpoints/epoch=17_cosine_eer=3.11.ckpt
 cluster_generator:
   gamma: 1.12

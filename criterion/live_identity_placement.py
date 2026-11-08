@@ -50,7 +50,7 @@ def subspace_basis(centres, share):
     centred = centres - centres.mean(0)
     _, values, vectors = torch.linalg.svd(centred.double(), full_matrices=False)
     keep = int(torch.searchsorted(torch.cumsum(values ** 2, 0) / torch.sum(values ** 2),
-                                  torch.tensor(share, dtype=torch.float64))) + 1
+                                  torch.tensor(share, dtype=torch.float64, device=values.device))) + 1
     return vectors[:keep].float()
 
 

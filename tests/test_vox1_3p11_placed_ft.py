@@ -90,7 +90,7 @@ def fixture_task(config):
     identity = None
     if config["ft_arm"] == "placed_shaped":
         centres, _, speaker = small_identities(int(config["num_spk"]))
-        identity = ShapedIdentityLoss(centres, speaker, np.zeros(192, np.float32), **ft.SHAPED)
+        identity = ShapedIdentityLoss(centres, speaker, **ft.SHAPED)
     elif config["ft_arm"] != "none":
         centres, offsets, _ = small_identities(int(config["num_spk"]))
         identity = FixedIdentityLoss(centres, offsets)
@@ -188,7 +188,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(differ, {"ft_arm", "identity_file", "method", "title"})
         shaped, placed = configs["placed_shaped"], configs["placed"]
         differ = {k for k in set(shaped) | set(placed) if shaped.get(k) != placed.get(k)}
-        self.assertEqual(differ, {"ft_arm", "identity_file", "method", "title", "cluster_generator"})
+        self.assertEqual(differ, {"ft_arm", "method", "title", "cluster_generator"})  # same identity file
         for value in ({"gamma": 1.0, "sigma": 0.05, "beta": 0.25}, None):
             with self.assertRaises(ValueError):
                 ft.validate_config(dict(shaped, cluster_generator=value), self.reference)

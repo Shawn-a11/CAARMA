@@ -35,8 +35,6 @@ from pytorch_lightning.strategies import DDPStrategy
 from torch.optim import AdamW
 
 from criterion.amsoftmax_mix_gan import amsoftmax_gan
-from criterion.fixed_identity_loss import FixedIdentityLoss
-from criterion.shaped_identity_loss import ShapedIdentityLoss
 from feature.build_feature import build_feature
 from functions.dataset import load_audio
 from functions.pk_sampler import DistributedPKSampler
@@ -44,28 +42,22 @@ from helper.config_utils import load_experiment_config
 from model.model_build import build_model
 from tools.audit_voxceleb_protocol import audit_protocol
 import train_caarma_vox1_3p11_pk as pk
+from pipeline import arms
 import train_paper_aligned as control
 
-BRANCH = "exp/psc/vox1/placed-shaped-ft-20261107"
+BRANCH = "exp/psc/vox1/synthetic-pipeline-20261108"
 CONTROL_JOB = 44709891
 EPOCHS = 10
 LEARNING_RATE = 0.001
-SYNTHETIC_WEIGHT = 0.5
+SYNTHETIC_WEIGHT = arms.SYNTHETIC_WEIGHT
 INIT_CHECKPOINT = ("/ocean/projects/cis220031p/sge2/caarma_runs/table2_id6_full309_lr2e3_decay_e16/"
                    "checkpoints/epoch=17_cosine_eer=3.11.ckpt")
 INIT_SHA256 = "95f0bab583001e6b41e355306421b817060c1cd3bb7c65f4cc077ece973fd22f"
 INIT_EPOCH, INIT_STEP, INIT_EER, INIT_TOLERANCE = 17, 26784, 3.11, 0.05
-IDENTITY_FILES = {
-    "midpoint": ("data/placed_identities_20261105/identities_midpoint.npz",
-                 "c208485dd9a98911b993d268c82dd9d492109529a6cff884d2cc1b7ce9ba8dc0"),
-    "placed": ("data/placed_identities_20261105/identities_placed.npz",
-               "9145b673e96c966711d880d9d2d7813a7f36181f35ee8dafe2759d023d0722a2"),
-    "placed_shaped": ("data/placed_identities_20261107/identities_placed_shaped.npz",
-                      "c95aa32f201f27864d9fad741444297e006ff6f77a4db4c8850ceab60ac61796"),
-}
-# tools/shaped_cluster_generator.py (main checkout): chosen on 20 Vox1-O speakers, PASS on the other 20.
-SHAPED = {"gamma": 1.12, "sigma": 0.05, "beta": 0.25}
-ARMS = ("none", "midpoint", "placed", "placed_shaped")
+# Arms come from the slot registry (pipeline/arms.py); these names stay for the tests and receipts.
+IDENTITY_FILES = {arm: spec["identity_file"] for arm, spec in arms.FT_ARMS.items() if spec["identity_file"]}
+SHAPED = arms.FT_ARMS["placed_shaped"]["params"]
+ARMS = tuple(arms.FT_ARMS)
 REFERENCE_CONFIG = "config_psc_vox1_3p11_pk10x5_all.yaml"
 ALLOWED_DIFFERENCES = {"title", "experiment_branch", "method", "epochs", "init_lr", "warmup_step",
                        "lr_decay_after_epoch", "ft_arm", "synthetic_loss_weight", "identity_file",
@@ -77,10 +69,7 @@ def method_for(arm):
     return {
         "initialisation": f"3.11 control checkpoint, epoch {INIT_EPOCH}, encoder + classifier + main AdamW state",
         "schedule": f"{EPOCHS} epochs at constant lr {LEARNING_RATE}, no warmup",
-        "synthetic_identities": {"none": None, "midpoint": "unit(c_a + c_b)",
-                                 "placed": "ParamRepulsor map v2, profile of an unseen speaker",
-                                 "placed_shaped": "ParamRepulsor map v2 (placed arm's identities), shaped clusters: "
-                                                  "rotate, spread 1.12, unequal widths 0.05, toward neighbours 0.25"}[arm],
+        "synthetic_identities": arms.FT_ARMS[arm]["identities"],
         "synthetic_loss_weight": 0.0 if arm == "none" else SYNTHETIC_WEIGHT,
         "unchanged": "P x K 10 x 5 sampler, real AM-Softmax 0.2/30, 4 GPUs, 16-mixed, scoring",
         "removed": "HuBERT-D and the mixup synthetic loss",
@@ -93,7 +82,7 @@ def expected_config(arm):
             "synthetic_loss_weight": 0.0 if arm == "none" else SYNTHETIC_WEIGHT,
             "identity_file": IDENTITY_FILES[arm][0] if arm in IDENTITY_FILES else None,
             "init_checkpoint": INIT_CHECKPOINT,
-            "cluster_generator": SHAPED if arm == "placed_shaped" else None}
+            "cluster_generator": arms.FT_ARMS[arm]["params"]}
 
 
 def validate_config(config, reference):
@@ -110,19 +99,8 @@ def validate_config(config, reference):
 
 
 def identity_loss_for(config, root=None):
-    arm = config["ft_arm"]
-    if arm == "none":
-        return None
-    path, digest = IDENTITY_FILES[arm]
-    path = (Path(root) if root is not None else Path(__file__).resolve().parent) / path
-    if pk.sha256(path) != digest:
-        raise RuntimeError(f"Identity file changed: {path}")
-    if arm == "placed_shaped":
-        loss = ShapedIdentityLoss.from_file(path, **SHAPED, margin=config.get("am_margin", 0.2),
-                                            scale=config.get("am_scale", 30))
-    else:
-        loss = FixedIdentityLoss.from_file(path, config.get("am_margin", 0.2), config.get("am_scale", 30))
-    if len(loss.centres) != int(config["num_spk"]):
+    loss = arms.ft_identity_loss(config["ft_arm"], root, config.get("am_margin", 0.2), config.get("am_scale", 30))
+    if loss is not None and len(loss.centres) != int(config["num_spk"]):
         raise RuntimeError("One identity per training speaker expected")
     return loss
 
@@ -325,8 +303,8 @@ def prepare(config, config_path, commit):
         "limitations": ["Single seed (42)", "Continued training, not the from-scratch protocol",
                         "Identities fixed in the epoch-17 embedding space; the encoder moves during training",
                         "Fresh AMP grad scaler (its state is not restored)",
-                        "placed_shaped: cluster shape calibrated offline in the frozen epoch-17 space (fixed mean and "
-                        "speaker centres); placed_shaped runs on a later commit than none/midpoint/placed (2ee3c5b)"],
+                        "placed_shaped: cluster shape calibrated offline in the frozen epoch-17 space; identities and "
+                        "speaker centres fixed in that space while the encoder moves"],
     }
     pk.write_json(out / "manifest.json", run)
     print("PREPARED " + json.dumps(run, sort_keys=True, default=str), flush=True)

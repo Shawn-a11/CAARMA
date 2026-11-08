@@ -20,8 +20,7 @@ unit = lambda x: x / np.linalg.norm(x, axis=-1, keepdims=True)
 
 def geometry(n=10, dim=192, seed=0):
     rng = np.random.default_rng(seed)
-    return (unit(rng.standard_normal((n, dim))).astype(np.float32), unit(rng.standard_normal((n, dim))).astype(np.float32),
-            rng.standard_normal(dim).astype(np.float32))
+    return unit(rng.standard_normal((n, dim))).astype(np.float32), unit(rng.standard_normal((n, dim))).astype(np.float32)
 
 
 def numpy_rotate(v, u, w):
@@ -35,7 +34,7 @@ def numpy_rotate(v, u, w):
 
 class RotationTests(unittest.TestCase):
     def test_takes_centre_to_identity_and_keeps_inner_products(self):
-        centres, speaker, _ = geometry()
+        centres, speaker = geometry()
         z = torch.nn.functional.normalize(torch.randn(10, 192), dim=1)
         w, u = torch.tensor(centres), torch.tensor(speaker)
         self.assertTrue(torch.allclose(rotate(u, u, w), w, atol=1e-5))
@@ -47,7 +46,7 @@ class RotationTests(unittest.TestCase):
             self.assertTrue(np.allclose(r[i].double().numpy(), expected[0], atol=1e-5))
 
     def test_neighbour_directions_are_tangent_and_nearest(self):
-        centres, speaker, _ = geometry(30)
+        centres, speaker = geometry(30)
         t = towards_neighbours(torch.tensor(centres), torch.tensor(speaker), 10)
         self.assertEqual(tuple(t.shape), (30, 10, 192))
         self.assertLess(float((t * torch.tensor(centres)[:, None]).sum(-1).abs().max()), 1e-5)
@@ -59,12 +58,12 @@ class RotationTests(unittest.TestCase):
 
 class LossTests(unittest.TestCase):
     def test_spread_without_noise_scales_the_angle_exactly(self):
-        centres, speaker, mean = geometry()
-        loss = ShapedIdentityLoss(centres, speaker, mean, gamma=1.12, sigma=0.0, beta=0.0)
+        centres, speaker = geometry()
+        loss = ShapedIdentityLoss(centres, speaker, gamma=1.12, sigma=0.0, beta=0.0)
         x = torch.randn(10, 192) * 200
         label = torch.arange(10)
         samples = loss.samples(x, label)
-        z = torch.nn.functional.normalize(x - torch.tensor(mean), dim=1)
+        z = torch.nn.functional.normalize(x, dim=1)
         before = torch.acos((z * torch.tensor(speaker)).sum(1))
         after = torch.acos((samples * torch.tensor(centres)).sum(1).clamp(-1, 1))
         self.assertTrue(torch.allclose(after, 1.12 * before, atol=1e-4))
@@ -74,14 +73,14 @@ class LossTests(unittest.TestCase):
         self.assertTrue(torch.allclose(tangent(samples), tangent(r), atol=1e-4))
 
     def test_speaker_centre_maps_to_identity_centre(self):
-        centres, speaker, mean = geometry()
-        loss = ShapedIdentityLoss(centres, speaker, mean, **ft.SHAPED)
-        samples = loss.samples(torch.tensor(speaker) * 50 + torch.tensor(mean), torch.arange(10))
+        centres, speaker = geometry()
+        loss = ShapedIdentityLoss(centres, speaker, **ft.SHAPED)
+        samples = loss.samples(torch.tensor(speaker) * 50, torch.arange(10))
         self.assertTrue(torch.allclose(samples, torch.tensor(centres), atol=1e-3))
 
     def test_softmax_gradient_and_float32_under_autocast(self):
-        centres, speaker, mean = geometry()
-        loss = ShapedIdentityLoss(centres, speaker, mean, **ft.SHAPED)
+        centres, speaker = geometry()
+        loss = ShapedIdentityLoss(centres, speaker, **ft.SHAPED)
         x = (torch.randn(50, 192) * 200).requires_grad_()
         label = torch.arange(10).repeat_interleave(5)
         torch.manual_seed(1)
@@ -96,8 +95,8 @@ class LossTests(unittest.TestCase):
         self.assertTrue(torch.allclose(s16.norm(dim=1), torch.ones(10), atol=1e-5))
 
     def test_noise_is_seeded_and_widths_vary(self):
-        centres, speaker, mean = geometry()
-        loss = ShapedIdentityLoss(centres, speaker, mean, **ft.SHAPED)
+        centres, speaker = geometry()
+        loss = ShapedIdentityLoss(centres, speaker, **ft.SHAPED)
         x = torch.randn(1, 192).repeat(200, 1) * 200
         label = torch.zeros(200, dtype=torch.long)
         a = loss.samples(x, label, torch.Generator().manual_seed(3))
@@ -107,43 +106,60 @@ class LossTests(unittest.TestCase):
         self.assertGreater(float(angles.std()), 0.0)
 
     def test_rejects_bad_inputs(self):
-        centres, speaker, mean = geometry()
-        for args in ((centres * 2, speaker, mean), (centres, speaker[:5], mean), (centres, centres, mean),
-                     (centres, speaker, mean[:5])):
+        centres, speaker = geometry()
+        for args in ((centres * 2, speaker), (centres, speaker[:5]), (centres, centres)):
             with self.assertRaises(ValueError):
                 ShapedIdentityLoss(*args, **ft.SHAPED)
         with self.assertRaises(ValueError):
-            ShapedIdentityLoss(centres, speaker, mean, gamma=0, sigma=0, beta=0)
+            ShapedIdentityLoss(centres, speaker, gamma=0, sigma=0, beta=0)
 
 
 class IdentityFileTests(unittest.TestCase):
-    def test_file_hash_geometry_and_parents(self):
-        path, digest = ft.IDENTITY_FILES["placed_shaped"]
-        self.assertEqual(ft.pk.sha256(ROOT / path), digest)
+    def test_uses_the_placed_file_and_its_raw_space(self):
+        self.assertEqual(ft.IDENTITY_FILES["placed_shaped"], ft.IDENTITY_FILES["placed"])
         loss = ft.identity_loss_for({"ft_arm": "placed_shaped", "num_spk": 1211})
         self.assertIsInstance(loss, ShapedIdentityLoss)
         self.assertEqual((loss.gamma, loss.sigma, loss.beta), (1.12, 0.05, 0.25))
-        with np.load(ROOT / path) as data, np.load(ROOT / ft.IDENTITY_FILES["placed"][0]) as placed:
-            self.assertTrue(np.array_equal(data["parents"], placed["parents"]))
-            c, w = data["speaker_centres"], data["centres"]
-            a, b = data["parents"].T
-            nearer = np.median(np.maximum((w * c[a]).sum(1), (w * c[b]).sum(1)))
-            self.assertTrue(0.45 < nearer < 0.50)  # placed: 0.48 to the nearer parent
-            self.assertTrue(np.isfinite(data["mean"]).all() and 15 < np.linalg.norm(data["mean"]) < 30)
+        placed = ft.identity_loss_for({"ft_arm": "placed", "num_spk": 1211})
+        self.assertTrue(torch.equal(loss.centres, placed.centres))
+        with np.load(ROOT / ft.IDENTITY_FILES["placed"][0]) as data:
+            self.assertTrue(np.allclose(loss.speaker_centres.numpy(), data["raw_speaker_centres"]))
+            c, w, (a, b) = data["raw_speaker_centres"], data["centres"], data["parents"].T
+        nearer = np.median(np.maximum((w * c[a]).sum(1), (w * c[b]).sum(1)))
+        self.assertTrue(0.45 < nearer < 0.52)  # placed: 0.48 to the nearer parent
+
+
+class ScaleInvarianceTests(unittest.TestCase):
+    """The source AM-Softmax sees x only through unit(x); a synthetic loss must too, or it can grow norms."""
+
+    def test_loss_gradient_has_no_radial_component(self):
+        centres, speaker = geometry()
+        loss = ShapedIdentityLoss(centres, speaker, **ft.SHAPED)
+        x = (torch.randn(50, 192) * 200).requires_grad_()
+        label = torch.arange(10).repeat_interleave(5)
+        g = torch.Generator().manual_seed(0)
+        samples = loss.samples(x, label, g)
+        value = nn.functional.cross_entropy(30 * (samples @ loss.centres.T), label)
+        value.backward()
+        radial = (x.grad * nn.functional.normalize(x.detach(), dim=1)).sum(1).abs()
+        self.assertLess(float(radial.max() / x.grad.norm(dim=1).max()), 1e-4)
+        a = loss.samples(x.detach(), label, torch.Generator().manual_seed(1))
+        b = loss.samples(x.detach() * 7.0, label, torch.Generator().manual_seed(1))
+        self.assertTrue(torch.allclose(a, b, atol=1e-5))
 
 
 def _ddp_rank(rank, world, port, result):
     os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
     dist.init_process_group("gloo", rank=rank, world_size=world)
     torch.manual_seed(0)
-    centres, speaker, mean = geometry()
+    centres, speaker = geometry()
 
     class Head(nn.Module):
         def __init__(self):
             super().__init__()
             self.proj = nn.Linear(16, 192)
             self.real = amsoftmax_gan(192, 10)
-            self.identity = ShapedIdentityLoss(centres, speaker, mean, **ft.SHAPED)
+            self.identity = ShapedIdentityLoss(centres, speaker, **ft.SHAPED)
 
         def forward(self, x, label):
             emb = self.proj(x) * 100

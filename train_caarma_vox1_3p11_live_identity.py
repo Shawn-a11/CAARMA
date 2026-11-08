@@ -31,8 +31,7 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 
 from criterion.amsoftmax_mix_gan import amsoftmax_gan
 from criterion.fixed_identity_loss import FixedIdentityLoss
-from criterion.live_identity_placement import (SpeakerCentreBank, midpoints, place_identities,
-                                                placement_record)
+from criterion.live_identity_placement import SpeakerCentreBank, placement_record
 from feature.build_feature import build_feature
 from functions.dataset import load_audio
 from functions.pk_sampler import DistributedPKSampler
@@ -40,15 +39,16 @@ from helper.config_utils import load_experiment_config
 from model.model_build import build_model
 from tools.audit_voxceleb_protocol import audit_protocol
 import train_caarma_vox1_3p11_pk as pk
+from pipeline import arms
 import train_caarma_vox1_3p11_placed_ft as ft
 import train_paper_aligned as control
 
-BRANCH = "exp/psc/vox1/live-identity-scratch-20261105"
-SYNTHETIC_WEIGHT = 0.5
+BRANCH = "exp/psc/vox1/synthetic-pipeline-20261108"
+SYNTHETIC_WEIGHT = arms.SYNTHETIC_WEIGHT
 START_EPOCH = 15  # zero-based: identities from the 16th epoch on
 TARGETS = ("data/placed_identities_20261105/live_placement_targets.npz",
            "44d122fc8d7792430efaade471ce59e55c43dc91c887e274560796272fd35719")
-ARMS = ("none", "midpoint", "placed")
+ARMS = tuple(arms.LIVE_ARMS)  # slot registry, pipeline/arms.py
 REFERENCE_CONFIG = "config_psc_vox1_3p11_pk10x5_all.yaml"
 ALLOWED_DIFFERENCES = {"title", "experiment_branch", "method", "live_arm", "synthetic_loss_weight",
                        "placement_start_epoch", "placement_targets"}
@@ -57,8 +57,7 @@ ALLOWED_DIFFERENCES = {"title", "experiment_branch", "method", "live_arm", "synt
 def method_for(arm):
     return {
         "initialisation": "from scratch (seed 42), 3.11 recipe",
-        "synthetic_identities": {"none": None, "midpoint": "unit(c_j + c_b) of the live centres",
-                                 "placed": "placed in 192-d against the live centres (option A, no map)"}[arm],
+        "synthetic_identities": arms.LIVE_ARMS[arm]["description"],
         "synthetic_loss_weight": 0.0 if arm == "none" else SYNTHETIC_WEIGHT,
         "placement": None if arm == "none" else f"rebuilt at the start of every epoch from index {START_EPOCH}",
         "unchanged": "P x K 10 x 5 sampler, AdamW schedule, real AM-Softmax 0.2/30, 4 GPUs, 16-mixed, scoring",
@@ -155,11 +154,7 @@ class Task(ft.Task):
         identities = torch.empty_like(centres)
         if self.trainer.is_global_zero:
             t = {k: v.to(self.device) if torch.is_tensor(v) else v for k, v in self.targets.items()}
-            if self.arm == "placed":
-                identities = place_identities(centres, t["parents"], t["targets"], t["off_goal"], t["sep_max"],
-                                              t["share"], seed=self.current_epoch)
-            else:
-                identities = midpoints(centres, t["parents"])
+            identities = arms.live_identities(self.arm, centres, t, seed=self.current_epoch)
             record = placement_record(identities, centres, t["parents"], t["reference_loo"])
             print("LIVE_PLACEMENT " + json.dumps({"epoch": self.current_epoch, "arm": self.arm, **record}), flush=True)
             self.placement_dir.mkdir(parents=True, exist_ok=True)
@@ -231,8 +226,7 @@ def runtime_probe(config, device="cuda"):
     if config["live_arm"] != "none":
         t = {k: v.to(target) if torch.is_tensor(v) else v for k, v in load_targets().items()}
         centres = F.normalize(torch.randn(speakers, 192, device=target), dim=1)
-        z = (place_identities(centres, t["parents"], t["targets"], t["off_goal"], t["sep_max"], t["share"], steps=50)
-             if config["live_arm"] == "placed" else midpoints(centres, t["parents"]))
+        z = arms.live_identities(config["live_arm"], centres, t, steps=50)
         identity = FixedIdentityLoss(z, z - centres).to(target)
         with torch.autocast(device_type=target.type, dtype=torch.float16, enabled=target.type == "cuda"):
             syn, samples = identity(x, labels)

@@ -22,7 +22,7 @@ class FixedIdentityLoss(nn.Module):
         offsets = torch.as_tensor(offsets, dtype=torch.float32)
         if centres.shape != offsets.shape or centres.dim() != 2:
             raise ValueError(f"Expected matching (identities, dim) arrays, got {tuple(centres.shape)} and {tuple(offsets.shape)}")
-        if not torch.allclose(centres.norm(dim=1), torch.ones(len(centres)), atol=1e-4):
+        if not torch.allclose(centres.norm(dim=1), torch.ones(len(centres), device=centres.device), atol=1e-4):
             raise ValueError("Identity centres must be unit vectors")
         self.register_buffer("centres", centres)
         self.register_buffer("offsets", offsets)
