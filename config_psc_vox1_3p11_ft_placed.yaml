@@ -51,7 +51,7 @@ control_result_job: 44671054
 previous_full_result_job: 44075531
 tuning_protocol: lr2e3_warmup2000_single_decay_e16
 title: vox1_3p11_ft_placed_psc
-experiment_branch: exp/psc/vox1/placed-identity-ft-20261105
+experiment_branch: exp/psc/vox1/placed-shaped-ft-20261107
 full_control_job: 44709891
 mfa_baseline_job: 44671054
 sampler: pk

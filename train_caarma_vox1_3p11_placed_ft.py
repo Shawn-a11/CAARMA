@@ -4,8 +4,11 @@ Question: with the same raised synthetic-loss weight, do synthetic identities pl
 (cosine 0.48 to the nearer parent) lower EER more than CAARMA midpoints (0.80)? Three arms share this entry:
   * none: continued training with the real AM-Softmax only (what the extra epochs alone do);
   * midpoint: + 0.5 x FixedIdentityLoss with midpoint identities unit(c_a + c_b);
-  * placed: + 0.5 x FixedIdentityLoss with identities placed through the ParamRepulsor map (v2, all speakers).
-midpoint and placed differ only in the identity file. Both files come from tools/param_map_identities.py
+  * placed: + 0.5 x FixedIdentityLoss with identities placed through the ParamRepulsor map (v2, all speakers);
+  * placed_shaped: the placed arm's identities, + 0.5 x ShapedIdentityLoss: samples are rotated to the identity and
+    given the spread and direction of real unseen speakers' clusters (offline calibration on Vox1-O, held-out PASS).
+midpoint and placed differ only in the identity file; placed_shaped differs from placed only in how a sample is
+built. The midpoint and placed files come from tools/param_map_identities.py
 --all-speakers (main checkout, results_psc/param_map_20261105) on the embeddings of the same checkpoint.
 
 Initialisation: epoch-17 checkpoint of the 3.11 control (best EER 3.11), features, encoder and real classifier
@@ -33,6 +36,7 @@ from torch.optim import AdamW
 
 from criterion.amsoftmax_mix_gan import amsoftmax_gan
 from criterion.fixed_identity_loss import FixedIdentityLoss
+from criterion.shaped_identity_loss import ShapedIdentityLoss
 from feature.build_feature import build_feature
 from functions.dataset import load_audio
 from functions.pk_sampler import DistributedPKSampler
@@ -42,7 +46,7 @@ from tools.audit_voxceleb_protocol import audit_protocol
 import train_caarma_vox1_3p11_pk as pk
 import train_paper_aligned as control
 
-BRANCH = "exp/psc/vox1/placed-identity-ft-20261105"
+BRANCH = "exp/psc/vox1/placed-shaped-ft-20261107"
 CONTROL_JOB = 44709891
 EPOCHS = 10
 LEARNING_RATE = 0.001
@@ -56,12 +60,16 @@ IDENTITY_FILES = {
                  "c208485dd9a98911b993d268c82dd9d492109529a6cff884d2cc1b7ce9ba8dc0"),
     "placed": ("data/placed_identities_20261105/identities_placed.npz",
                "9145b673e96c966711d880d9d2d7813a7f36181f35ee8dafe2759d023d0722a2"),
+    "placed_shaped": ("data/placed_identities_20261107/identities_placed_shaped.npz",
+                      "c95aa32f201f27864d9fad741444297e006ff6f77a4db4c8850ceab60ac61796"),
 }
-ARMS = ("none", "midpoint", "placed")
+# tools/shaped_cluster_generator.py (main checkout): chosen on 20 Vox1-O speakers, PASS on the other 20.
+SHAPED = {"gamma": 1.12, "sigma": 0.05, "beta": 0.25}
+ARMS = ("none", "midpoint", "placed", "placed_shaped")
 REFERENCE_CONFIG = "config_psc_vox1_3p11_pk10x5_all.yaml"
 ALLOWED_DIFFERENCES = {"title", "experiment_branch", "method", "epochs", "init_lr", "warmup_step",
                        "lr_decay_after_epoch", "ft_arm", "synthetic_loss_weight", "identity_file",
-                       "init_checkpoint"}
+                       "init_checkpoint", "cluster_generator"}
 INIT_NAME = "init_slim.pt"
 
 
@@ -70,7 +78,9 @@ def method_for(arm):
         "initialisation": f"3.11 control checkpoint, epoch {INIT_EPOCH}, encoder + classifier + main AdamW state",
         "schedule": f"{EPOCHS} epochs at constant lr {LEARNING_RATE}, no warmup",
         "synthetic_identities": {"none": None, "midpoint": "unit(c_a + c_b)",
-                                 "placed": "ParamRepulsor map v2, profile of an unseen speaker"}[arm],
+                                 "placed": "ParamRepulsor map v2, profile of an unseen speaker",
+                                 "placed_shaped": "ParamRepulsor map v2 (placed arm's identities), shaped clusters: "
+                                                  "rotate, spread 1.12, unequal widths 0.05, toward neighbours 0.25"}[arm],
         "synthetic_loss_weight": 0.0 if arm == "none" else SYNTHETIC_WEIGHT,
         "unchanged": "P x K 10 x 5 sampler, real AM-Softmax 0.2/30, 4 GPUs, 16-mixed, scoring",
         "removed": "HuBERT-D and the mixup synthetic loss",
@@ -82,7 +92,8 @@ def expected_config(arm):
             "init_lr": LEARNING_RATE, "warmup_step": 0, "lr_decay_after_epoch": None,
             "synthetic_loss_weight": 0.0 if arm == "none" else SYNTHETIC_WEIGHT,
             "identity_file": IDENTITY_FILES[arm][0] if arm in IDENTITY_FILES else None,
-            "init_checkpoint": INIT_CHECKPOINT}
+            "init_checkpoint": INIT_CHECKPOINT,
+            "cluster_generator": SHAPED if arm == "placed_shaped" else None}
 
 
 def validate_config(config, reference):
@@ -106,7 +117,11 @@ def identity_loss_for(config, root=None):
     path = (Path(root) if root is not None else Path(__file__).resolve().parent) / path
     if pk.sha256(path) != digest:
         raise RuntimeError(f"Identity file changed: {path}")
-    loss = FixedIdentityLoss.from_file(path, config.get("am_margin", 0.2), config.get("am_scale", 30))
+    if arm == "placed_shaped":
+        loss = ShapedIdentityLoss.from_file(path, **SHAPED, margin=config.get("am_margin", 0.2),
+                                            scale=config.get("am_scale", 30))
+    else:
+        loss = FixedIdentityLoss.from_file(path, config.get("am_margin", 0.2), config.get("am_scale", 30))
     if len(loss.centres) != int(config["num_spk"]):
         raise RuntimeError("One identity per training speaker expected")
     return loss
@@ -309,7 +324,9 @@ def prepare(config, config_path, commit):
                      ("torch", "torchaudio", "pytorch-lightning", "numpy")},
         "limitations": ["Single seed (42)", "Continued training, not the from-scratch protocol",
                         "Identities fixed in the epoch-17 embedding space; the encoder moves during training",
-                        "Fresh AMP grad scaler (its state is not restored)"],
+                        "Fresh AMP grad scaler (its state is not restored)",
+                        "placed_shaped: cluster shape calibrated offline in the frozen epoch-17 space (fixed mean and "
+                        "speaker centres); placed_shaped runs on a later commit than none/midpoint/placed (2ee3c5b)"],
     }
     pk.write_json(out / "manifest.json", run)
     print("PREPARED " + json.dumps(run, sort_keys=True, default=str), flush=True)
@@ -385,7 +402,8 @@ def cli_main():
             "status": "completed", "arm": config["ft_arm"], "method": method_for(config["ft_arm"]),
             "initial_validation": initial, "best_checkpoint": best, "last_checkpoint": last,
             "best_cosine_eer": float(callback.best_model_score) if callback.best_model_score is not None else None,
-            "comparison_policy": "Best-epoch EER: placed vs midpoint (same weight), both vs none; Vox1-O only"})
+            "comparison_policy": ("Best-epoch EER: placed vs midpoint (same weight), both vs none; "
+                                  "placed_shaped vs placed; Vox1-O only")})
 
 
 if __name__ == "__main__":
