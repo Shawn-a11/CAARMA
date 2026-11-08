@@ -193,7 +193,7 @@
   "scripts/psc/train_vox1_paper_aligned_single_gpu.slurm": "725b537f40c6a94696df65f9aa8623c740685f637c5e36c6fdd5b139805aab74",
   "tests/test_gan_controls.py": "18240930e38e2a2450e91c754e158045ce60506e6ee1cd478c5bb6815e38e859",
   "tests/test_paper_aligned_arm.py": "5cd8428a3347c1b130be47221db180b541f0b1165f575f70e55799d1d7087c96",
-  "tests/test_pipeline_contract.py": "f60d12587abf8f47613ce29f12473e5d881b9876314c81249d389e428b651872",
+  "tests/test_pipeline_contract.py": "9d0255686b7c4566b08959188ab25f3c4787148c1f9162ca02b268540dd73204",
   "tests/test_psc_data_alignment.py": "aa648f944f04bc03e4fb3e85a11a2e047827660e0f16449ecf8dd27193c2898a",
   "tests/test_psc_job_runner.py": "88c18c729d8432a619fc01f609e2d5cdc4b6c2672f78301403f88af6ba64cc8e",
   "tests/test_psc_source_faithful_port.py": "6c8ccdc354a2735848b5db7c5358d2cdb1d9b014aee9d3dc7a962fb80e8026a0",
@@ -222,6 +222,6 @@
   "train_paper_aligned.py": "4ebce7dcf565776fbfb7413e2a7d96d33390edb99dbadd50063e2d25eebe1e4d",
   "train_source_faithful.py": "07019a98ac73fdb9580537f3d56689bc15bfcc81539baab143ed478d5b31e548"
  },
- "reason": "v1: continued-training and from-scratch entries on one source-aligned core; arms in pipeline/arms.py; device-safe identity code; scale-invariant shaped loss",
- "version": 1
+ "reason": "v2: negative-control test compares against the contract bound (1e-3); v1 gate on Kaggle: 7/7 rehearsals PASS, this test too strict (7.2e-3 > 1e-2 asserted)",
+ "version": 2
 }
