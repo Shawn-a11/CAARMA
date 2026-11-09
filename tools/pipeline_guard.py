@@ -23,8 +23,10 @@ REGISTRY = "pipeline/arms.py"
 SLOT_PATTERNS = (
     REGISTRY,
     "criterion/*_identity_loss.py", "criterion/*_identities.py",     # a new synthetic module
-    "config_psc_vox1_3p11_ft_*.yaml", "config_psc_vox1_3p11_live_*.yaml",
+    "criterion/*_generator.py",                                       # a new generator for the source track
+    "config_psc_vox1_3p11_ft_*.yaml", "config_psc_vox1_3p11_live_*.yaml", "config_psc_vox1_3p11_source_*.yaml",
     "scripts/psc/train_vox1_3p11_ft_*.slurm", "scripts/psc/train_vox1_3p11_live_*.slurm",
+    "scripts/psc/train_vox1_3p11_source_*.slurm",
     "data/*",
     "tests/test_slot_*.py",
 )
@@ -42,7 +44,8 @@ def sha256(path):
 def arms_snapshot():
     sys.path.insert(0, str(ROOT))
     from pipeline import arms
-    return json.loads(json.dumps({"ft": arms.FT_ARMS, "live": arms.LIVE_ARMS, "weight": arms.SYNTHETIC_WEIGHT}))
+    return json.loads(json.dumps({"ft": arms.FT_ARMS, "live": arms.LIVE_ARMS, "source": arms.SOURCE_ARMS,
+                                  "weight": arms.SYNTHETIC_WEIGHT}))
 
 
 def check():
@@ -59,13 +62,13 @@ def check():
             problems.append(f"new file outside the slot paths: {path}")
     now = arms_snapshot()
     frozen = manifest["arms"]
-    for track in ("ft", "live"):
-        for arm, spec in frozen[track].items():
+    for track in ("ft", "live", "source"):
+        for arm, spec in frozen.get(track, {}).items():
             if now[track].get(arm) != spec:
                 problems.append(f"registered arm changed or removed: {track}/{arm}")
     if now["weight"] != frozen["weight"]:
         problems.append("synthetic weight changed")
-    new = {track: sorted(set(now[track]) - set(frozen[track])) for track in ("ft", "live")}
+    new = {track: sorted(set(now[track]) - set(frozen.get(track, {}))) for track in ("ft", "live", "source")}
     report = {"pipeline_version": manifest["version"], "status": "FAIL" if problems else "PASS",
               "problems": problems, "new_arms": new}
     print(json.dumps(report, indent=1))
@@ -78,7 +81,8 @@ def write(reason):
     manifest = {"version": int(old["version"]) + 1, "reason": reason, "files": files, "arms": arms_snapshot()}
     MANIFEST.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
     print(f"pipeline version {manifest['version']}: {len(files)} core files, "
-          f"{len(manifest['arms']['ft'])} ft + {len(manifest['arms']['live'])} live arms")
+          f"{len(manifest['arms']['ft'])} ft + {len(manifest['arms']['live'])} live + "
+          f"{len(manifest['arms']['source'])} source arms")
 
 
 if __name__ == "__main__":

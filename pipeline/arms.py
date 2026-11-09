@@ -40,6 +40,23 @@ LIVE_ARMS = {
 }
 
 
+# Full CAARMA from scratch (train_caarma_vox1_3p11_source.py over the unchanged train_paper_aligned.py): the source
+# L_syn (weight 1/num_spk), HuBERT-D and lambda schedule stay; an arm replaces only the synthetic-speaker generator
+# (helper.mixup_avg.mixup_data_euc_avg) from generator_start_epoch on. "mixup" is the source generator itself.
+SOURCE_ARMS = {
+    "mixup": {"generator": None, "params": None,
+              "description": "source CAARMA: pair = nearest in-batch speaker by W, sample 0.5 (x_a + x_b)"},
+    "repulsor_diffusion": {
+        "generator": "repulsor_diffusion",
+        "params": {"steps": 100, "lr": 0.01, "ddim_steps": 20, "start_epoch": 16,
+                   "diffusion": {"iterations": 4000, "batch": 2048, "lr": 0.001, "hidden": 512, "seed": 42}},
+        "description": "4 Nov meeting + ParamRepulsor (NeurIPS 2024): from the source pair's midpoint direction, "
+                       "placed by the ParamRepulsor final-phase loss (parents NN, 20 FP, 5 hard-negative MN); "
+                       "samples = position + residual from a conditional diffusion fitted on the run's own "
+                       "epoch-16 training embeddings"},
+}
+
+
 def ft_identity_loss(arm, root=None, margin=0.2, scale=30):
     """The arm's synthetic loss (None for none), its identity file checked against the pinned sha256."""
     from criterion.fixed_identity_loss import FixedIdentityLoss
@@ -71,3 +88,16 @@ def live_identities(arm, centres, targets, seed=0, steps=None):
         return place_identities(centres, targets["parents"], targets["targets"], targets["off_goal"],
                                 targets["sep_max"], targets["share"], seed=seed, **extra)
     raise ValueError(f"Arm {arm!r} has no identities")
+
+
+def source_generator(arm):
+    """The arm's generator object (None for the source mixup)."""
+    from criterion.repulsor_diffusion_generator import RepulsorDiffusionGenerator
+
+    spec = SOURCE_ARMS[arm]
+    if spec["generator"] is None:
+        return None
+    if spec["generator"] == "repulsor_diffusion":
+        params = spec["params"]
+        return RepulsorDiffusionGenerator(steps=params["steps"], lr=params["lr"], ddim_steps=params["ddim_steps"])
+    raise ValueError(f"Unknown generator {spec['generator']!r}")

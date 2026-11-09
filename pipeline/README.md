@@ -1,6 +1,6 @@
 # Synthetic-speaker training pipeline (frozen core, one slot)
 
-Two entries share one core: continued training from the 3.11 checkpoint (`train_caarma_vox1_3p11_placed_ft.py`) and
+Version 3 adds the source track (below). Versions 1-2: two entries share one core: continued training from the 3.11 checkpoint (`train_caarma_vox1_3p11_placed_ft.py`) and
 from-scratch training with identities rebuilt each epoch (`train_caarma_vox1_3p11_live_identity.py`). Data, model,
 real AM-Softmax, optimiser and schedule, validation with the source AMP scorer, checkpointing, prepare and launchers
 come from the source-aligned 3.11 recipe and are frozen.
@@ -17,6 +17,23 @@ come from the source-aligned 3.11 recipe and are frozen.
 Everything else is listed with its sha256 in `pipeline/core_manifest.json`. `python tools/pipeline_guard.py check`
 fails when a core file, a registered arm or the synthetic weight changed, or a new file lies outside the slot.
 Changing the core is a new pipeline version (`write --reason`), and its baselines are rerun before any comparison.
+
+## Source track (v3): Full CAARMA with one generator replaced
+
+`train_caarma_vox1_3p11_source.py` runs the unchanged `train_paper_aligned.py` (the 3.11 recipe of Job 44709891:
+L_syn at weight 1/num_spk, HuBERT Mixup Discriminator, paired D/G, dynamic lambda_adv, source scorer) with its Task
+subclassed. An arm in `pipeline/arms.py` `SOURCE_ARMS` replaces only `helper.mixup_avg.mixup_data_euc_avg`, the
+function that makes the synthetic speakers, from its start epoch; `mixup` is the source itself (Job 44709891 is its
+run). The slot: a generator `criterion/<name>_generator.py` (same call and return as the source function; gradients
+only through the source path), `config_psc_vox1_3p11_source_<arm>.yaml` (the 3.11 config except save_dir, title,
+generator_arm, experiment_branch), `scripts/psc/train_vox1_3p11_source_<arm>.slurm`, `tests/test_slot_<name>.py`.
+Gate: the slot tests, `tools/source_generator_offline_check.py` on the frozen 3.11 embeddings, and
+`tools/source_generator_rehearsal.py` (DDP, 16-mixed, real HuBERT-D, fake audio, generator from epoch 1, checkpoint
+reload) on Kaggle 2 x T4.
+
+The synthetic-loss contract below is for the ft and live tracks. Its claim that scale invariance "cannot grow
+embedding norms" is wrong: a scale-invariant loss has gradients orthogonal to x, and every such step lengthens x
+(norm-drift probe 50357345); the ft/live synthetic weight 0.5 is about 600 times the source's 1/num_spk.
 
 ## Synthetic-loss contract
 

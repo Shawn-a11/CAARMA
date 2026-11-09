@@ -53,6 +53,30 @@
     "identities": "placed"
    }
   },
+  "source": {
+   "mixup": {
+    "description": "source CAARMA: pair = nearest in-batch speaker by W, sample 0.5 (x_a + x_b)",
+    "generator": null,
+    "params": null
+   },
+   "repulsor_diffusion": {
+    "description": "4 Nov meeting + ParamRepulsor (NeurIPS 2024): from the source pair's midpoint direction, placed by the ParamRepulsor final-phase loss (parents NN, 20 FP, 5 hard-negative MN); samples = position + residual from a conditional diffusion fitted on the run's own epoch-16 training embeddings",
+    "generator": "repulsor_diffusion",
+    "params": {
+     "ddim_steps": 20,
+     "diffusion": {
+      "batch": 2048,
+      "hidden": 512,
+      "iterations": 4000,
+      "lr": 0.001,
+      "seed": 42
+     },
+     "lr": 0.01,
+     "start_epoch": 16,
+     "steps": 100
+    }
+   }
+  },
   "weight": 0.5
  },
  "files": {
@@ -76,6 +100,7 @@
   "config_psc_vox1_3p11_live_placed.yaml": "9de4073ee3630cef050d90be782658714e6bbc1d58c1dcc4a7dd899422b32cf7",
   "config_psc_vox1_3p11_pk10x5_all.yaml": "8a97df4ff34783acbf72421105f2770a4dd31dac4222f5d7bca0476f5766cfe0",
   "config_psc_vox1_3p11_pk10x5_first.yaml": "b9b07fec0e3b953e1827b4ad967faa023c85b6bde1a3251148bf55a706d72ea7",
+  "config_psc_vox1_3p11_source_repulsor_diffusion.yaml": "729fc7616dab65eb38019ba16905dc256ce3be7a85d636a55df1b944490cf014",
   "config_psc_vox1_paper_aligned.yaml": "deb79c2b0ac6a76db936b0026e0ed2874a590401697b881c31a2f8a0b6a551c9",
   "config_psc_vox1_paper_aligned_single_gpu.yaml": "71177b1e060f7ecab2d016a0ee99b96c5b740a7187f0a2b84d0062ec224c85bc",
   "criterion/__init__.py": "f6631d9401446c7bd66f1dee57e35356742220f4267bc85de2963fcb6209d6be",
@@ -99,6 +124,7 @@
   "criterion/build_criterion.py": "dc29ac06e419f51956a80e7ccd6d7d5491fd749e5e6b42fce2c22159b5047363",
   "criterion/fixed_identity_loss.py": "df9f833aa779b569883446767fe5c318931166eaa1f1165e4761e6586e5b3ba4",
   "criterion/live_identity_placement.py": "ae7b3c364e44e26c8573d75f7b8bdea3190d1e4775ff323bb6f1e6a2f0833510",
+  "criterion/repulsor_diffusion_generator.py": "c93905e3b539742d4860b1faaff60edbbce0f8a727e5e9706bf30d89b4d9cbef",
   "criterion/shaped_identity_loss.py": "2064781731d2ec83d5c337e5e2d5ed0f156e0cd0aa941e7c6abebf39ecc79484",
   "criterion/utils.py": "5cb82cda97e8e6dee74f6876eff2501c18a65bab8c7dac497dc3130cd893e93e",
   "data/placed_identities_20261105/identities_midpoint.npz": "c208485dd9a98911b993d268c82dd9d492109529a6cff884d2cc1b7ce9ba8dc0",
@@ -165,7 +191,7 @@
   "model/discriminator_mix.py": "d6083d616bdefe078c3c2bffba7963f22ddb9855811aaec92a939051c5e1d54a",
   "model/model_build.py": "8c45654d0baa2c90f601e67c906e496aec8ed9354c4585fca9651dd8f6159016",
   "model/ska_tdnn.py": "cac6300c08202e8a530e66d65541400439a9810fdcef4147b0c0159552fe6f7d",
-  "pipeline/README.md": "fb1837f0e32163562e09a36e21451b2e15e3c40742f8833f088e015184248d31",
+  "pipeline/README.md": "cf6552c8194877f194bbb01abb4601c7397bab2215b01e5108e0353647f62716",
   "pipeline/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "requirements.txt": "3223d137812da8eb799c15361cf446eaf5109acd9a13cb5f7ef5bdf47c5e0055",
   "requirements_psc.txt": "701a7a3350fb69ef9b9fc915b065ab9cc3b25bba149a56ee05a7becd3cfcf963",
@@ -177,6 +203,7 @@
   "scripts/psc/environment_smoke.slurm": "36f0cc3450fa61fc972b8ad960a860875797bd5848353271d517e1022af26a69",
   "scripts/psc/fix_pkg_resources.slurm": "60761472b70f3b1302e1747ce001093cd24808ee2c66bf9d13f487e0af47ed68",
   "scripts/psc/prepare_vox1_manifest.slurm": "9aa9862fbce551798e859115c9003638a5ecfc8afb248b8bf54e802e37de0014",
+  "scripts/psc/source_generator_gate.slurm": "57b5f928710979bf91f44033a86047da8b8c6b80302641c8be160790da80a8e8",
   "scripts/psc/train_smoke.slurm": "bd53c75c2c6f637d4276bf3765af4963faa029e31e89bd13e6d0835ae8acd680",
   "scripts/psc/train_vox1.slurm": "4e6b6975c4c67452f862f79a460ee3b5322bc4668f2ee848fbe997a92fdef06d",
   "scripts/psc/train_vox1_3p11_ft_midpoint.slurm": "2afd4ae408cd7a59e61fc2e579c14c801259d6a0e36ab9867f2e6b7a5b8a2693",
@@ -189,6 +216,7 @@
   "scripts/psc/train_vox1_3p11_live_placed.slurm": "4ceb5f82f49df584c3313901271f9661ba1cb99fb593b20cc946aea9461c06d3",
   "scripts/psc/train_vox1_3p11_pk10x5_all.slurm": "70e112226ea333209414256d43f86d39f23ffacc4a26561a32e479f281bfd121",
   "scripts/psc/train_vox1_3p11_pk10x5_first.slurm": "1dde044ae278b70b0230017454d199c9fea6707a61f8a7577c6082db498daf43",
+  "scripts/psc/train_vox1_3p11_source_repulsor_diffusion.slurm": "b1d7755b64644fa8ea7fccc8bf60653ab4c1e2aea4c5ae00d9be8d71c3297391",
   "scripts/psc/train_vox1_paper_aligned.slurm": "a062ea20d6580a0e0db6e6edea3594bb5918530b35067e9e4ce0eae9b584f333",
   "scripts/psc/train_vox1_paper_aligned_single_gpu.slurm": "725b537f40c6a94696df65f9aa8623c740685f637c5e36c6fdd5b139805aab74",
   "tests/test_gan_controls.py": "18240930e38e2a2450e91c754e158045ce60506e6ee1cd478c5bb6815e38e859",
@@ -199,6 +227,7 @@
   "tests/test_psc_source_faithful_port.py": "6c8ccdc354a2735848b5db7c5358d2cdb1d9b014aee9d3dc7a962fb80e8026a0",
   "tests/test_shaped_identity_loss.py": "f83a27f1ffbd2ca23ddc8f228a6694bafea23254808961d75eb01da81da77242",
   "tests/test_single_gpu_full309.py": "a7e5c1bd6aaf10f2741314eb0f0f097fc1f765449f1920e3a0f687e7502b558f",
+  "tests/test_slot_repulsor_diffusion_generator.py": "f161cbf20cf65aeb391436fc9aa6d0f2e9d6bb1d5f89ae24f2ac78bf765edda8",
   "tests/test_source_faithful_parity.py": "a48e2c3228acfc9ef8b996eff98709e32054ae3132d77861c492407ce6e93da2",
   "tests/test_table2_id6_optimizer_matched.py": "77a14b15dfd2542a46a80c6d3986708f7a8cd50164bdba45fc2632959bb9f8bf",
   "tests/test_vox1_3p11_full_crp_single_gpu.py": "c3f850457c857458276dc6c0e25f6507ede88f351ddd0fa2af1fbd6452c6a1da",
@@ -212,16 +241,19 @@
   "tools/fresh_crp_state.py": "22cf649313ef7ce6a11e7aa8bc7a680cb51adf0a0500d53b8dd4c2e7a59af817",
   "tools/gpu_rehearsal.py": "7f612a0fd4d429507698338692b019366bee2d3a8edcc8bae31c06fcb4b90496",
   "tools/paper_aligned_variable_synth.py": "89b98a319a732df4402bfa9e42287c7f4cf2c3878810a8600fdb0af6ee31cad6",
-  "tools/pipeline_guard.py": "bb16ab4b01f110536940006fdbb97bf70d6d79a6dc72839bd09a237f716c8678",
+  "tools/pipeline_guard.py": "6c661012da4739c4c7a7215843d1d9dddc41f41cefca497f5d75b25f4f975c47",
+  "tools/source_generator_offline_check.py": "fd5876fa6170ebc9add8f82dea46b380597f84ebd90cb9aa422b73a1e89b5451",
+  "tools/source_generator_rehearsal.py": "6ef3aeccbb0ee6bb4b978d9a7df4c2c1256c1736acecbcd3a422e0e4388d1ad4",
   "tools/verify_nccl_allreduce.py": "a57910753a909a146ec93d90326650322024afd2ea2872ebd6fc85d2f0811c9c",
   "train.py": "2bb577c73cf0f0d7c409932eebcaef3ec29dce54ea639f0f66c74313d2355af0",
   "train_caarma_vox1_3p11_full_crp_single_gpu.py": "00e871d375961577f6e1ccd34e2a4df5040954df9772b5ede6d889318c7b2468",
   "train_caarma_vox1_3p11_live_identity.py": "e2ea5f6ba3258370120924935ad40311900c295c752885e6ef6ade1b46a61804",
   "train_caarma_vox1_3p11_pk.py": "8f9479fea44ad8006375925a19f816bf094b235477eb3af10e882b842b823825",
   "train_caarma_vox1_3p11_placed_ft.py": "3e5ddd97817b6e5319a30e92374fb15b091d342a06cc5658e4ba139b282118b6",
+  "train_caarma_vox1_3p11_source.py": "78c7508104be4972dcd8d6fcaf3f504d3ccfaa918454fce2164471c75ce56c22",
   "train_paper_aligned.py": "4ebce7dcf565776fbfb7413e2a7d96d33390edb99dbadd50063e2d25eebe1e4d",
   "train_source_faithful.py": "07019a98ac73fdb9580537f3d56689bc15bfcc81539baab143ed478d5b31e548"
  },
- "reason": "v2: negative-control test compares against the contract bound (1e-3); v1 gate on Kaggle: 7/7 rehearsals PASS, this test too strict (7.2e-3 > 1e-2 asserted)",
- "version": 2
+ "reason": "v3: source track. train_caarma_vox1_3p11_source.py subclasses the unchanged train_paper_aligned.Task and replaces only helper.mixup_avg.mixup_data_euc_avg per SOURCE_ARMS (mixup = source); guard tracks source arms and the *_generator.py / source config / source launcher slot paths; offline check, DDP rehearsal and a PSC gate launcher for the source track; README corrects the scale-invariance claim. Baseline of the source track: Job 44709891 (train_paper_aligned.py, same recipe).",
+ "version": 3
 }
