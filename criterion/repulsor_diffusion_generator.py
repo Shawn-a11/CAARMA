@@ -18,7 +18,7 @@ speaker b by W; class weight (W_a + W_b)/2; sample 0.5 (x_i + x_partner)) and th
    random other speakers, as PaCMAP samples mid-near pairs. Adam on p, renormalised every step.
 2. Its utterances (meeting: generated with diffusion): a DDPM over residuals r = unit(x) - unit(W_k) of real training
    utterances, conditioned on unit(W_k), fitted on the run's own embeddings (ResidualDiffusion, fit_diffusion);
-   each synthetic sample is p + r with r drawn by DDIM from the condition p.
+   each synthetic sample is p + r with r drawn by DDPM ancestral sampling from the condition p.
 
 Values and gradients: with s_i = |x_mix_i| (detached), the returned sample is
    x_mix_i + s_i * (p_c - p0_c + r_i - (unit(x_mix_i) - p0_c)),  value s_i * (p_c + r_i);
@@ -99,6 +99,7 @@ class ResidualDiffusion(nn.Module):
     def __init__(self, dim=192, hidden=512, steps=100):
         super().__init__()
         betas = torch.linspace(1e-4, 0.02, steps)
+        self.register_buffer("betas", betas)
         self.register_buffer("alpha_bar", torch.cumprod(1.0 - betas, 0))
         self.register_buffer("scale", torch.ones(()))  # residual std, set by fit_diffusion
         self.steps, self.dim = steps, dim
@@ -115,18 +116,20 @@ class ResidualDiffusion(nn.Module):
         return F.mse_loss(self.eps(ab.sqrt() * r0 + (1 - ab).sqrt() * noise, t, cond), noise)
 
     @torch.no_grad()
-    def sample(self, cond, generator=None, ddim_steps=20):
-        """Deterministic DDIM (eta 0) from seeded noise; returns residuals in the original scale."""
+    def sample(self, cond, generator=None):
+        """DDPM ancestral sampling over all T steps (posterior variance), seeded; residuals in the original scale.
+        (A 20-step deterministic DDIM sampler gave held-out samples tighter than real speakers: offline check, gate
+        50359024.)"""
         with torch.autocast(device_type=cond.device.type, enabled=False):
             cond = cond.float()
             r = torch.randn(cond.shape[0], self.dim, device=cond.device, generator=generator)
-            times = torch.linspace(self.steps - 1, 0, ddim_steps, device=cond.device).round().long()
-            for i, t in enumerate(times):
-                ab = self.alpha_bar[t]
-                eps = self.eps(r, t.expand(len(r)), cond)
-                r0 = (r - (1 - ab).sqrt() * eps) / ab.sqrt()
-                ab_next = self.alpha_bar[times[i + 1]] if i + 1 < len(times) else torch.ones((), device=r.device)
-                r = ab_next.sqrt() * r0 + (1 - ab_next).sqrt() * eps
+            for t in range(self.steps - 1, -1, -1):
+                beta, ab = self.betas[t], self.alpha_bar[t]
+                eps = self.eps(r, torch.full((len(r),), t, device=r.device, dtype=torch.long), cond)
+                r = (r - beta / (1 - ab).sqrt() * eps) / (1 - beta).sqrt()
+                if t > 0:
+                    var = beta * (1 - self.alpha_bar[t - 1]) / (1 - ab)
+                    r = r + var.sqrt() * torch.randn(r.shape, device=r.device, generator=generator)
             return r * self.scale
 
 
@@ -169,8 +172,8 @@ def partners(class_w, W, first_parent, labels):
 class RepulsorDiffusionGenerator:
     """Callable with the signature of mixup_data_euc_avg. Plain object (not an nn.Module): it adds no parameters."""
 
-    def __init__(self, steps=100, lr=0.01, ddim_steps=20, source=mixup_data_euc_avg):
-        self.steps, self.lr, self.ddim_steps, self.source = int(steps), float(lr), int(ddim_steps), source
+    def __init__(self, steps=100, lr=0.01, source=mixup_data_euc_avg):
+        self.steps, self.lr, self.source = int(steps), float(lr), source
         self.active = False
         self.diffusion = None
         self.seed = 0
@@ -222,15 +225,20 @@ class RepulsorDiffusionGenerator:
         p, pairs, (start, end) = place(p0, parents, U, generator, self.steps, self.lr)
         with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
             delta = p - p0
-            w_new = w_mix + (wc.norm(dim=1, keepdim=True) * delta).t().to(w_mix.dtype)
+            shift_w = (wc.norm(dim=1, keepdim=True) * delta).t().to(w_mix.dtype)
             xm = x_mix.detach().float()
             s = xm.norm(dim=1, keepdim=True)
             if self.diffusion is not None:
-                r = self.diffusion.sample(p[anchor_class], generator, self.ddim_steps)
+                r = self.diffusion.sample(p[anchor_class], generator)
                 correction = s * (delta[anchor_class] + r - (F.normalize(xm, dim=1) - p0[anchor_class]))
             else:
                 correction = s * delta[anchor_class]
-            x_new = x_mix + correction.to(x_mix.dtype)
+            shift_x = correction.to(x_mix.dtype)
+        # Outside no_grad (incident 2026-11-09 gate 50359024): the detached shifts are added to the source outputs so
+        # L_syn and the adversarial loss still reach x and W through the source path.
+        x_new = x_mix + shift_x
+        w_new = w_mix + shift_w
+        with torch.no_grad():
             cos_par = (p[:, None] * U[parents]).sum(-1).max(1).values
             sims = p @ U.t()
             sims.scatter_(1, parents, -2.0)

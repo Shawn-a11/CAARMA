@@ -165,8 +165,7 @@ class Task(SOURCE_TASK):
             fit = order[int(HELD_OUT * len(order)):].to(self.device)
             diffusion, curve = fit_diffusion(residual[fit], cond[fit], params["iterations"], params["batch"],
                                              params["lr"], params["seed"], params["hidden"])
-            generated = diffusion.sample(cond[held], torch.Generator(device=self.device).manual_seed(1),
-                                         self.generator.ddim_steps)
+            generated = diffusion.sample(cond[held], torch.Generator(device=self.device).manual_seed(1))
             record = {"epoch": self.current_epoch, "training_rows": rows, "gathered_rows": len(residual),
                       "fit_rows": len(fit), "held_out_rows": len(held), "loss_curve": curve,
                       "scale": float(diffusion.scale), "seconds": round(time.time() - start, 1),

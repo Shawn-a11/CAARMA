@@ -97,7 +97,8 @@ def main():
                                "--devices", str(args.devices)], cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT,
                               env={**os.environ, "PYTHONPATH": str(ROOT)}).returncode
     text = log.read_text(errors="replace")
-    lines = lambda tag: [json.loads(l.split(tag + " ", 1)[1]) for l in text.splitlines() if l.startswith(tag + " ")]
+    # Tags can follow progress-bar text on the same line (gate 50359024): match them anywhere.
+    lines = lambda tag: [json.loads(m) for m in re.findall(re.escape(tag) + r" (\{[^\n\r]*\})", text)]
     starts, fits, stats = lines("SOURCE_RUNTIME_START"), lines("GENERATOR_FIT"), lines("GENERATOR_STATS")
     eers = [float(v) for v in re.findall(r"cosine EER: ([0-9.]+)%", text)]
     save_dir = out / "vox1_3p11_source_repulsor_diffusion" / "checkpoints"

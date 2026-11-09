@@ -170,6 +170,10 @@ class Generator(unittest.TestCase):
                 loss, acc, syn = loss_module(x, labels, flagSyn=True)
                 real, _, syn_d = loss_module(x, labels)
             self.assertTrue(torch.isfinite(loss) and torch.isfinite(real))
+            # L_syn alone must reach the encoder output and the classifier (regression: gate 50359024).
+            gx, gw = torch.autograd.grad(loss, (x, loss_module.W), retain_graph=True)
+            self.assertGreater(float(gx.abs().sum()), 0.0)
+            self.assertGreater(float(gw.abs().sum()), 0.0)
             self.assertTrue(torch.equal(syn, syn_d))  # D input equals the L_syn samples within a batch
             (loss + real).backward()
             self.assertTrue(torch.isfinite(x.grad).all() and torch.isfinite(loss_module.W.grad).all())

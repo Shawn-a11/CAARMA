@@ -63,7 +63,6 @@
     "description": "4 Nov meeting + ParamRepulsor (NeurIPS 2024): from the source pair's midpoint direction, placed by the ParamRepulsor final-phase loss (parents NN, 20 FP, 5 hard-negative MN); samples = position + residual from a conditional diffusion fitted on the run's own epoch-16 training embeddings",
     "generator": "repulsor_diffusion",
     "params": {
-     "ddim_steps": 20,
      "diffusion": {
       "batch": 2048,
       "hidden": 512,
@@ -72,6 +71,7 @@
       "seed": 42
      },
      "lr": 0.01,
+     "sampler": "ddpm_ancestral",
      "start_epoch": 16,
      "steps": 100
     }
@@ -124,7 +124,7 @@
   "criterion/build_criterion.py": "dc29ac06e419f51956a80e7ccd6d7d5491fd749e5e6b42fce2c22159b5047363",
   "criterion/fixed_identity_loss.py": "df9f833aa779b569883446767fe5c318931166eaa1f1165e4761e6586e5b3ba4",
   "criterion/live_identity_placement.py": "ae7b3c364e44e26c8573d75f7b8bdea3190d1e4775ff323bb6f1e6a2f0833510",
-  "criterion/repulsor_diffusion_generator.py": "c93905e3b539742d4860b1faaff60edbbce0f8a727e5e9706bf30d89b4d9cbef",
+  "criterion/repulsor_diffusion_generator.py": "5f6e1cd5fd8ea0f192855ae645d0ad21f4111feb4d222d8712660924bce55c52",
   "criterion/shaped_identity_loss.py": "2064781731d2ec83d5c337e5e2d5ed0f156e0cd0aa941e7c6abebf39ecc79484",
   "criterion/utils.py": "5cb82cda97e8e6dee74f6876eff2501c18a65bab8c7dac497dc3130cd893e93e",
   "data/placed_identities_20261105/identities_midpoint.npz": "c208485dd9a98911b993d268c82dd9d492109529a6cff884d2cc1b7ce9ba8dc0",
@@ -227,7 +227,7 @@
   "tests/test_psc_source_faithful_port.py": "6c8ccdc354a2735848b5db7c5358d2cdb1d9b014aee9d3dc7a962fb80e8026a0",
   "tests/test_shaped_identity_loss.py": "f83a27f1ffbd2ca23ddc8f228a6694bafea23254808961d75eb01da81da77242",
   "tests/test_single_gpu_full309.py": "a7e5c1bd6aaf10f2741314eb0f0f097fc1f765449f1920e3a0f687e7502b558f",
-  "tests/test_slot_repulsor_diffusion_generator.py": "f161cbf20cf65aeb391436fc9aa6d0f2e9d6bb1d5f89ae24f2ac78bf765edda8",
+  "tests/test_slot_repulsor_diffusion_generator.py": "4c3bf900e955caa91d7c9b40d6120438ece467e2fecc1534b403568e76bdcf5f",
   "tests/test_source_faithful_parity.py": "a48e2c3228acfc9ef8b996eff98709e32054ae3132d77861c492407ce6e93da2",
   "tests/test_table2_id6_optimizer_matched.py": "77a14b15dfd2542a46a80c6d3986708f7a8cd50164bdba45fc2632959bb9f8bf",
   "tests/test_vox1_3p11_full_crp_single_gpu.py": "c3f850457c857458276dc6c0e25f6507ede88f351ddd0fa2af1fbd6452c6a1da",
@@ -242,18 +242,18 @@
   "tools/gpu_rehearsal.py": "7f612a0fd4d429507698338692b019366bee2d3a8edcc8bae31c06fcb4b90496",
   "tools/paper_aligned_variable_synth.py": "89b98a319a732df4402bfa9e42287c7f4cf2c3878810a8600fdb0af6ee31cad6",
   "tools/pipeline_guard.py": "6c661012da4739c4c7a7215843d1d9dddc41f41cefca497f5d75b25f4f975c47",
-  "tools/source_generator_offline_check.py": "fd5876fa6170ebc9add8f82dea46b380597f84ebd90cb9aa422b73a1e89b5451",
-  "tools/source_generator_rehearsal.py": "6ef3aeccbb0ee6bb4b978d9a7df4c2c1256c1736acecbcd3a422e0e4388d1ad4",
+  "tools/source_generator_offline_check.py": "f8344f9f96481f6918237fc6a5884d80fe220a604319bba5f2d9a1f3ff0a1988",
+  "tools/source_generator_rehearsal.py": "1c987f078b0927fbe4644feeabd13be3adc60573bea1ce052d3e111ab1431f37",
   "tools/verify_nccl_allreduce.py": "a57910753a909a146ec93d90326650322024afd2ea2872ebd6fc85d2f0811c9c",
   "train.py": "2bb577c73cf0f0d7c409932eebcaef3ec29dce54ea639f0f66c74313d2355af0",
   "train_caarma_vox1_3p11_full_crp_single_gpu.py": "00e871d375961577f6e1ccd34e2a4df5040954df9772b5ede6d889318c7b2468",
   "train_caarma_vox1_3p11_live_identity.py": "e2ea5f6ba3258370120924935ad40311900c295c752885e6ef6ade1b46a61804",
   "train_caarma_vox1_3p11_pk.py": "8f9479fea44ad8006375925a19f816bf094b235477eb3af10e882b842b823825",
   "train_caarma_vox1_3p11_placed_ft.py": "3e5ddd97817b6e5319a30e92374fb15b091d342a06cc5658e4ba139b282118b6",
-  "train_caarma_vox1_3p11_source.py": "78c7508104be4972dcd8d6fcaf3f504d3ccfaa918454fce2164471c75ce56c22",
+  "train_caarma_vox1_3p11_source.py": "ae4358426ed12a765bed7147381dedc3635180d3fdff48bc3ad4d59226ca33a4",
   "train_paper_aligned.py": "4ebce7dcf565776fbfb7413e2a7d96d33390edb99dbadd50063e2d25eebe1e4d",
   "train_source_faithful.py": "07019a98ac73fdb9580537f3d56689bc15bfcc81539baab143ed478d5b31e548"
  },
- "reason": "v3: source track. train_caarma_vox1_3p11_source.py subclasses the unchanged train_paper_aligned.Task and replaces only helper.mixup_avg.mixup_data_euc_avg per SOURCE_ARMS (mixup = source); guard tracks source arms and the *_generator.py / source config / source launcher slot paths; offline check, DDP rehearsal and a PSC gate launcher for the source track; README corrects the scale-invariance claim. Baseline of the source track: Job 44709891 (train_paper_aligned.py, same recipe).",
- "version": 3
+ "reason": "v4 (before any production use of v3): generator outputs keep their graph (gate 50359024), DDPM ancestral sampler replaces 20-step DDIM (held-out samples were too tight), rehearsal parser matches tags anywhere.",
+ "version": 4
 }

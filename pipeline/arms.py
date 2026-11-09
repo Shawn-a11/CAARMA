@@ -48,7 +48,7 @@ SOURCE_ARMS = {
               "description": "source CAARMA: pair = nearest in-batch speaker by W, sample 0.5 (x_a + x_b)"},
     "repulsor_diffusion": {
         "generator": "repulsor_diffusion",
-        "params": {"steps": 100, "lr": 0.01, "ddim_steps": 20, "start_epoch": 16,
+        "params": {"steps": 100, "lr": 0.01, "sampler": "ddpm_ancestral", "start_epoch": 16,
                    "diffusion": {"iterations": 4000, "batch": 2048, "lr": 0.001, "hidden": 512, "seed": 42}},
         "description": "4 Nov meeting + ParamRepulsor (NeurIPS 2024): from the source pair's midpoint direction, "
                        "placed by the ParamRepulsor final-phase loss (parents NN, 20 FP, 5 hard-negative MN); "
@@ -99,5 +99,5 @@ def source_generator(arm):
         return None
     if spec["generator"] == "repulsor_diffusion":
         params = spec["params"]
-        return RepulsorDiffusionGenerator(steps=params["steps"], lr=params["lr"], ddim_steps=params["ddim_steps"])
+        return RepulsorDiffusionGenerator(steps=params["steps"], lr=params["lr"])
     raise ValueError(f"Unknown generator {spec['generator']!r}")

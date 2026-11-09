@@ -83,7 +83,7 @@ def main():
     for k in held.tolist():
         rows = torch.nonzero(labels == k).squeeze(1)[:PER_GROUP]
         real = z[rows]
-        r = model.sample(U[k].expand(PER_GROUP, -1), g, params["ddim_steps"])
+        r = model.sample(U[k].expand(PER_GROUP, -1), g)
         fake = F.normalize(U[k] + r, dim=1)
         for out, pair, vecs in ((real_cos, real_pair, real), (fake_cos, fake_pair, fake)):
             out.extend((vecs @ U[k]).tolist())
