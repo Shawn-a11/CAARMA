@@ -227,7 +227,7 @@
   "tests/test_psc_source_faithful_port.py": "6c8ccdc354a2735848b5db7c5358d2cdb1d9b014aee9d3dc7a962fb80e8026a0",
   "tests/test_shaped_identity_loss.py": "f83a27f1ffbd2ca23ddc8f228a6694bafea23254808961d75eb01da81da77242",
   "tests/test_single_gpu_full309.py": "a7e5c1bd6aaf10f2741314eb0f0f097fc1f765449f1920e3a0f687e7502b558f",
-  "tests/test_slot_repulsor_diffusion_generator.py": "4c3bf900e955caa91d7c9b40d6120438ece467e2fecc1534b403568e76bdcf5f",
+  "tests/test_slot_repulsor_diffusion_generator.py": "dbd3c748a0d355dfbb3006d1736389a4661e18471bc2a76b17b89dd5cb8f2635",
   "tests/test_source_faithful_parity.py": "a48e2c3228acfc9ef8b996eff98709e32054ae3132d77861c492407ce6e93da2",
   "tests/test_table2_id6_optimizer_matched.py": "77a14b15dfd2542a46a80c6d3986708f7a8cd50164bdba45fc2632959bb9f8bf",
   "tests/test_vox1_3p11_full_crp_single_gpu.py": "c3f850457c857458276dc6c0e25f6507ede88f351ddd0fa2af1fbd6452c6a1da",
@@ -254,6 +254,6 @@
   "train_paper_aligned.py": "4ebce7dcf565776fbfb7413e2a7d96d33390edb99dbadd50063e2d25eebe1e4d",
   "train_source_faithful.py": "07019a98ac73fdb9580537f3d56689bc15bfcc81539baab143ed478d5b31e548"
  },
- "reason": "v4 (before any production use of v3): generator outputs keep their graph (gate 50359024), DDPM ancestral sampler replaces 20-step DDIM (held-out samples were too tight), rehearsal parser matches tags anywhere.",
- "version": 4
+ "reason": "v5 (no production use of v3/v4): the diffusion scale test uses the production fit settings (gate 50359180: the underfit toy model failed it).",
+ "version": 5
 }

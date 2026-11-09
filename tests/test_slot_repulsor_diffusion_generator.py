@@ -29,11 +29,11 @@ def batch(seed=0, speakers=1211, size=50, dim=192):
     return x, W, labels
 
 
-def tiny_diffusion(dim=192, rows=4000, iterations=300):
+def tiny_diffusion(dim=192, rows=4000, iterations=300, batch=512, hidden=128):
     g = torch.Generator().manual_seed(3)
     cond = F.normalize(torch.randn(rows, dim, generator=g), dim=1).to(DEVICE)
     residual = (0.05 * torch.randn(rows, dim, generator=g)).to(DEVICE) - 0.3 * cond
-    model, curve = rdg.fit_diffusion(residual, cond, iterations=iterations, batch=512, hidden=128)
+    model, curve = rdg.fit_diffusion(residual, cond, iterations=iterations, batch=batch, hidden=hidden)
     return model, curve, residual, cond
 
 
@@ -183,7 +183,11 @@ class Generator(unittest.TestCase):
 
 class Diffusion(unittest.TestCase):
     def test_fit_and_sample_match_the_residual_scale(self):
-        model, curve, residual, cond = tiny_diffusion(iterations=1500)
+        # Production fit settings (pipeline/arms.py); an underfit toy model (width 128, 1500 iterations) gave ancestral
+        # samples 1.55 x too wide on this data (gate 50359180).
+        d = arms.SOURCE_ARMS["repulsor_diffusion"]["params"]["diffusion"]
+        model, curve, residual, cond = tiny_diffusion(rows=20000, iterations=d["iterations"], batch=d["batch"],
+                                                      hidden=d["hidden"])
         self.assertLess(curve[-1][1], curve[0][1])
         g = torch.Generator(device=DEVICE).manual_seed(0)
         sample = model.sample(cond[:2000], g)
