@@ -122,7 +122,16 @@ Found while porting: `build_criterion` passed `m=`/`s=` but `amsoftmax_gan` read
 
 Mapped from the 3.11 trainer into explicit critic params: the paired D→G schedule; summed rather than averaged BCE terms; λ_adv carried across batches; the real/fake concatenation order; and warm-up on the main learning rate only.
 
-Next: the unified trainer (step 3), the golden trace on a GPU (step 0), then the parity run.
+Step 3 (29 Nov): `caarma/train.py`, one trainer for every config; `tools/golden_trace.py` (old vs new trainer, same weights and synthetic audio) submitted on Delta as job 24728557.
+
+Ported next (29 Nov), each a config switch:
+- **`dataset` slot** (`manifest_audio`): the 3.11 loaders unchanged, plus `check_decoding` (decodes real files of every format in the manifest through the training dataset, checks the sample rate, crop and labels) and the embedding pass used for fitting generators.
+- **Shared softmax** (`synthetic.shared_softmax`, `shared_start_epoch`): one AM-Softmax over real and synthetic classes; real recordings see the synthetic speakers as negatives.
+- **`distribution` generator** (the speaker-as-distribution idea, maths unchanged from the v6 branch) through a generic fit-at-epoch hook: embed the training set, fit on rank 0, broadcast, save in checkpoints, restore on resume. Diffusion will use the same hook.
+- Configs: `distribution_gaussian`, `distribution_residual`, `shared_softmax_midpoint` (known-bad control), `shared_softmax_distribution`.
+- Tests (GPU): `test_new_slots.py`, `test_reparam_speaker_generator.py` (ported), `test_trainer_smoke.py` (real WAV files end to end: decoding with workers, generator fit, shared softmax, EER, checkpoint reload).
+
+Next: CRP registry as a generator, Delta launcher keyed by config hash, then ReDimNet / PaCMAP / diffusion.
 
 ## 9. Compute
 

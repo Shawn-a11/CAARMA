@@ -1,0 +1,7 @@
+# The synthetic speaker is a distribution, not a point (PLDA-style, reparameterised); midpoint until epoch 16.
+# Within-speaker noise drawn from the fitted covariance: gradient reaches W only.
+base: ../base/caarma_3p11.yaml
+name: distribution_gaussian
+generator:
+  name: distribution
+  params: {noise: gaussian, fit_epoch: 16, seed: 42}

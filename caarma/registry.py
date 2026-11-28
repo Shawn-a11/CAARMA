@@ -16,7 +16,7 @@ import dataclasses
 import typing
 from typing import Any, Callable, Dict, Type
 
-SLOTS = ("features", "encoder", "loss", "generator", "critic", "structure")
+SLOTS = ("dataset", "features", "encoder", "loss", "generator", "critic", "structure")
 
 _REGISTRY: Dict[str, Dict[str, type]] = {slot: {} for slot in SLOTS}
 

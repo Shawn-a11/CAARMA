@@ -1,0 +1,7 @@
+# As distribution_gaussian, but each sample carries its anchor recording's real variation:
+# gradient reaches W and the encoder.
+base: ../base/caarma_3p11.yaml
+name: distribution_residual
+generator:
+  name: distribution
+  params: {noise: residual, fit_epoch: 16, seed: 42}

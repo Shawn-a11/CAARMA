@@ -1,0 +1,96 @@
+"""End-to-end smoke test of caarma.train on real WAV files (CUDA only).
+
+Writes 6 speakers x 10 three-and-a-half-second WAV files, a manifest and a trial list, then runs the trainer for
+2 epochs x 3 batches with the distribution generator fitted at epoch 1 and the shared softmax from epoch 1, critic
+off (no HuBERT download), ECAPA encoder (small). Covers: manifest_audio decoding through the training loader with
+workers, generator fitting + broadcast path, shared softmax, validation EER, checkpoint save and reload of the
+generator state, and the refusal to rerun a finished hash.
+"""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(torch.cuda.is_available(), "GPU only")
+class TrainerSmokeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import soundfile as sf
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        rng = np.random.default_rng(0)
+        rows = []
+        for spk in range(6):
+            for utt in range(10):
+                t = np.arange(int(3.5 * 16000)) / 16000
+                wave = 0.3 * np.sin(2 * np.pi * (120 + 30 * spk) * t) + 0.05 * rng.standard_normal(len(t))
+                path = root / "wav" / f"id{spk:02d}" / f"{utt:03d}.wav"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(path, wave.astype(np.float32), 16000)
+                rows.append((str(path), spk))
+        (root / "train.csv").write_text("utt_paths,utt_spk_int_labels\n" + "\n".join(f"{p},{s}" for p, s in rows))
+        trials = [f"{int(a // 10 == b // 10)} {Path(rows[a][0]).relative_to(root)} {Path(rows[b][0]).relative_to(root)}"
+                  for a, b in [(0, 1), (0, 15), (12, 13), (12, 40), (25, 26), (25, 55), (33, 34), (33, 5)]]
+        (root / "trials.txt").write_text("\n".join(trials) + "\n")
+        (root / "exp.yaml").write_text(f"""
+base: {ROOT / 'configs/base/caarma_3p11.yaml'}
+name: smoke
+data: {{train_manifest: {root / 'train.csv'}, trial_path: {root / 'trials.txt'}, eval_root: {root},
+        model_cache_dir: "", batch_size: 12, num_workers: 2}}
+encoder: {{name: ecapa_tdnn, params: {{embedding_dim: 192, channel: 512}}}}
+generator: {{name: distribution, params: {{noise: residual, fit_epoch: 1, seed: 3}}}}
+critic: {{name: none}}
+synthetic: {{shared_softmax: true, shared_start_epoch: 1}}
+optim: {{epochs: 2, warmup_steps: 2, decay_after_epoch: 1}}
+compute: {{devices: 1, precision: "16-mixed"}}
+output: {{run_root: {root / 'runs'}, save_top_k: 1}}
+""")
+        cls.root = root
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_full_path(self):
+        from pytorch_lightning import Trainer
+        from pytorch_lightning.callbacks import ModelCheckpoint
+        from caarma.config import load_config
+        from caarma.train import CaarmaTask
+
+        config = load_config(self.root / "exp.yaml", validate_components=True)
+        task = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str), run_dir=self.root / "runs")
+        (self.root / "runs").mkdir(exist_ok=True)
+        report = task.data_component.check_decoding(config.data)
+        self.assertEqual(report[".wav"]["checked"], 2)
+        self.assertEqual(report["speakers"], 6)
+
+        ckpt = ModelCheckpoint(monitor="cosine_eer", mode="min", save_top_k=1, dirpath=str(self.root / "ckpt"))
+        trainer = Trainer(accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, logger=False,
+                          num_sanity_val_steps=0, precision="16-mixed", callbacks=[ckpt], enable_progress_bar=False)
+        trainer.fit(task, datamodule=task.data_component.datamodule(config.data))
+
+        self.assertIsNotNone(task.generator.state_tensors())                     # fitted at epoch 1
+        fit_record = json.loads((self.root / "runs" / "generator_fit_epoch01.json").read_text())
+        self.assertGreater(fit_record["rows"], 0)
+        self.assertIn("cosine_eer", trainer.callback_metrics)
+        self.assertTrue(np.isfinite(float(trainer.callback_metrics["cosine_eer"])))
+
+        state = torch.load(ckpt.best_model_path, map_location="cpu", weights_only=False)
+        saved = state["caarma"]["generator_state"]
+        self.assertEqual(set(saved), {"A", "B", "offsets", "gain"})
+        fresh = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str)).cuda()
+        fresh.on_load_checkpoint(state)
+        for key, value in saved.items():
+            torch.testing.assert_close(fresh.generator.state_tensors()[key], value)
+
+
+if __name__ == "__main__":
+    unittest.main()

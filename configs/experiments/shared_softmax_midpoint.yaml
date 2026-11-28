@@ -1,0 +1,4 @@
+# Known failure as a control: midpoint synthetic classes inside the real softmax (earlier record 3.13 -> 4.36).
+base: ../base/caarma_3p11.yaml
+name: shared_softmax_midpoint
+synthetic: {shared_softmax: true, shared_start_epoch: 16}

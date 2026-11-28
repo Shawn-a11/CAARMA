@@ -10,11 +10,12 @@ data:
   eval_root: ${CAARMA_VOX1_EVAL_ROOT}
   model_cache_dir: ${CAARMA_HUBERT_CACHE}
   num_speakers: auto
-  crop_seconds: 3.0
-  sample_rate: 16000
   batch_size: 50
   num_workers: 4
-  augment: {add_noise: false, add_reverb: false, drop_freq: false, drop_chunk: false}
+
+dataset:
+  name: manifest_audio
+  params: {crop_seconds: 3.0, sample_rate: 16000, shuffle: true}
 
 features:
   name: fbank
@@ -50,6 +51,7 @@ structure:
 synthetic:
   weight: inverse_num_speakers
   shared_softmax: false
+  shared_start_epoch: 0
 
 optim:
   lr: 2.0e-3

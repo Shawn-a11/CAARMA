@@ -51,13 +51,46 @@ class SpeakerLoss(nn.Module):
         """Return (loss, top-1 accuracy) on a synthetic batch against its own class weights."""
         raise NotImplementedError  # pragma: no cover
 
+    def shared(self, embeddings: torch.Tensor, labels: torch.Tensor,
+               batch: SyntheticBatch) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """One softmax over real + synthetic classes: (real-row loss, synthetic-row loss, real top-1 accuracy)."""
+        raise NotImplementedError  # pragma: no cover
+
 
 class SyntheticGenerator(nn.Module):
-    """Makes synthetic speakers. ``None`` means no synthetic loss this step."""
+    """Makes synthetic speakers. ``None`` means no synthetic loss this step.
+
+    Optional mid-run fitting (used by generators fitted on the run's own embeddings, e.g. ``distribution``, later
+    diffusion): set ``fit_epoch``; at the start of that epoch the trainer embeds every training utterance (eval mode,
+    training crop), gathers them from all ranks, calls ``fit`` on rank 0, broadcasts the returned tensors (keys
+    sorted; ``empty_state`` gives the shapes on the other ranks) and calls ``load_state`` everywhere. The state is
+    saved in checkpoints (``state_tensors``) and restored on resume.
+    """
+
+    fit_epoch: Optional[int] = None
 
     def generate(self, embeddings: torch.Tensor, labels: torch.Tensor,
                  class_weights: torch.Tensor) -> Optional[SyntheticBatch]:
         raise NotImplementedError  # pragma: no cover
+
+    def begin_batch(self, epoch: int, batch_idx: int, rank: int) -> None:
+        """Seed per-batch randomness so every rank and every rerun draws the same samples."""
+
+    def fit(self, units: torch.Tensor, labels: torch.Tensor, class_directions: torch.Tensor) -> Tuple[dict, dict]:
+        """Rank 0 only: return (state tensors, JSON-able record)."""
+        raise NotImplementedError  # pragma: no cover
+
+    def empty_state(self, dim: int, num_speakers: int, device) -> dict:
+        raise NotImplementedError  # pragma: no cover
+
+    def load_state(self, state: dict) -> None:
+        raise NotImplementedError  # pragma: no cover
+
+    def state_tensors(self) -> Optional[dict]:
+        return None
+
+    def epoch_summary(self) -> Optional[dict]:
+        return None
 
 
 class RealismCritic(nn.Module):

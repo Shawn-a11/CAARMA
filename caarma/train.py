@@ -7,6 +7,9 @@ The training step only calls slot interfaces (caarma/components/base.py), in the
     d: no-grad encode -> generator -> critic.d_loss(real, fake) -> critic optimiser (lr: no warm-up, epoch decay)
     g: encode -> loss.real + w_syn * loss.synthetic(generator(...)) + lambda_adv * critic.g_loss + structure
        -> main optimiser over encoder + loss + generator + structure (lr: warm-up by update count, epoch decay)
+    shared softmax (synthetic.shared_softmax, from shared_start_epoch): loss.shared replaces real + synthetic,
+       one softmax over real and synthetic classes.
+  generators with fit_epoch are fitted at the start of that epoch on the run's own training embeddings.
 
 Run identity: run_id = <name>-<hash8>; the run directory holds the resolved config, commit and result.
 A run whose directory already has result.json is refused unless output.rerun_tag is set.
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 import time
 from argparse import ArgumentParser
@@ -30,7 +34,7 @@ from pytorch_lightning.strategies import DDPStrategy
 
 import caarma.components  # noqa: F401  (registers implementations)
 from caarma.config import ExperimentConfig, load_config, run_hash, run_id, to_dict
-from caarma.registry import ConfigError, build
+from caarma.registry import build
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,21 +52,12 @@ def count_speakers(manifest: str) -> int:
     return _speaker_count(manifest)
 
 
-def legacy_data_config(config: ExperimentConfig) -> dict:
-    """Keys read by functions/loader.py (data loading is not refactored yet)."""
-    d = config.data
-    return {"dataset": d.train_manifest, "trial_path": d.trial_path, "root": d.eval_root,
-            "batch_size": d.batch_size, "num_workers": d.num_workers, "second": d.crop_seconds,
-            "do_augmentation": any(d.augment.values()), "augmentations": dict(d.augment)}
-
-
 class CaarmaTask(LightningModule):
-    def __init__(self, config: ExperimentConfig, num_speakers: int, trials=None):
+    def __init__(self, config: ExperimentConfig, num_speakers: int, trials=None, run_dir=None):
         super().__init__()
-        self.config, self.num_speakers = config, int(num_speakers)
-        if config.synthetic.shared_softmax:
-            raise ConfigError("synthetic.shared_softmax is not implemented yet")
+        self.config, self.num_speakers, self.run_dir = config, int(num_speakers), run_dir
         ctx = {"num_speakers": self.num_speakers, "model_cache_dir": config.data.model_cache_dir}
+        self.data_component = build("dataset", config.dataset.name, config.dataset.params, **ctx)
         self.features = build("features", config.features.name, config.features.params, **ctx)
         ctx["n_mels"] = getattr(self.features, "n_mels", 80)
         self.encoder = build("encoder", config.encoder.name, config.encoder.params, **ctx)
@@ -114,9 +109,15 @@ class CaarmaTask(LightningModule):
         real_loss, acc = self.loss.real(embedding, label)
         total = real_loss
         synthetic = self.generator.generate(embedding, label, self.loss.W)
-        if synthetic is not None:
+        shared = (synthetic is not None and self.config.synthetic.shared_softmax
+                  and self.current_epoch >= self.config.synthetic.shared_start_epoch)
+        if shared:
+            real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic)
+            total = real_loss + self.synthetic_weight * syn_loss
+        elif synthetic is not None:
             syn_loss, _ = self.loss.synthetic(synthetic)
             total = total + self.synthetic_weight * syn_loss
+        if synthetic is not None:
             self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
             if self.critic.active:
                 g_loss = self.critic.g_loss(embedding, synthetic.embeddings)
@@ -144,12 +145,91 @@ class CaarmaTask(LightningModule):
         optimizers = self.optimizers()
         opt_main, opt_d = (optimizers if isinstance(optimizers, (list, tuple)) else (optimizers, None))
         waveform, label = batch["waveform"], batch["mapped_id"]
+        self.generator.begin_batch(self.current_epoch, batch_idx, self.global_rank)
         updates = self.critic.updates(self.current_epoch, batch_idx) if self.critic.active else ("g",)
         result = None
         for update in updates:
             result = self._d_step(opt_d, waveform, label) if update == "d" else \
                 self._g_step(opt_main, waveform, label)
         return result
+
+    # ------------------------------------------------------------------ generator fitting (fit_epoch)
+    def on_train_epoch_start(self):
+        fit_epoch = self.generator.fit_epoch
+        if fit_epoch is None:
+            return
+        if self.current_epoch == fit_epoch:
+            states = (random.getstate(), np.random.get_state(), torch.get_rng_state(),
+                      torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None)
+            try:                                   # the fit must not shift the training run's random streams
+                self._fit_generator()
+            finally:
+                random.setstate(states[0])
+                np.random.set_state(states[1])
+                torch.set_rng_state(states[2])
+                if states[3] is not None:
+                    torch.cuda.set_rng_state_all(states[3])
+        elif self.current_epoch > fit_epoch and self.generator.state_tensors() is None:
+            raise RuntimeError("generator not fitted after its fit_epoch (resumed without generator_state?)")
+
+    def _embed_training_set(self):
+        loader = self.data_component.embedding_loader(self.config.data, self.trainer.world_size, self.global_rank)
+        modes = (self.features.training, self.encoder.training)
+        self.features.eval()
+        self.encoder.eval()
+        vectors, labels = [], []
+        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16):
+            for batch in loader:
+                vectors.append(self.encoder(self.features(batch["waveform"].to(self.device, non_blocking=True))).float())
+                labels.append(torch.as_tensor(batch["mapped_id"]).to(self.device))
+        self.features.train(modes[0])
+        self.encoder.train(modes[1])
+        vectors, labels = torch.cat(vectors), torch.cat(labels).long()
+        if not torch.isfinite(vectors).all():
+            raise RuntimeError("non-finite training embeddings")
+        return torch.nn.functional.normalize(vectors, dim=1), labels
+
+    def _fit_generator(self):
+        start = time.time()
+        units, labels = self._embed_training_set()
+        directions = torch.nn.functional.normalize(self.loss.W.detach().float().t(), dim=1)
+        distributed = dist.is_available() and dist.is_initialized()
+        if distributed:
+            for name in ("units", "labels"):
+                local = (units if name == "units" else labels).contiguous()
+                parts = [torch.empty_like(local) for _ in range(dist.get_world_size())]
+                dist.all_gather(parts, local)
+                if name == "units":
+                    units = torch.cat(parts)
+                else:
+                    labels = torch.cat(parts)
+        if self.trainer.is_global_zero:
+            state, record = self.generator.fit(units, labels, directions)
+            record.update({"epoch": self.current_epoch, "rows": int(len(units)),
+                           "seconds": round(time.time() - start, 1)})
+            print("GENERATOR_FIT " + json.dumps(record), flush=True)
+            if self.run_dir is not None:
+                (Path(self.run_dir) / f"generator_fit_epoch{self.current_epoch:02d}.json").write_text(json.dumps(record))
+        else:
+            state = self.generator.empty_state(directions.shape[1], directions.shape[0], self.device)
+        if distributed:
+            for key in sorted(state):
+                state[key] = state[key].to(self.device).contiguous()
+                dist.broadcast(state[key], 0)
+        self.generator.load_state(state)
+
+    def on_train_epoch_end(self):
+        summary = self.generator.epoch_summary()
+        if summary is not None and self.trainer.is_global_zero:
+            print("GENERATOR_STATS " + json.dumps({"epoch": self.current_epoch, **summary}), flush=True)
+
+    def on_save_checkpoint(self, checkpoint):
+        checkpoint["caarma"] = {"run_hash": run_hash(self.config), "generator_state": self.generator.state_tensors()}
+
+    def on_load_checkpoint(self, checkpoint):
+        state = (checkpoint.get("caarma") or {}).get("generator_state")
+        if state is not None:
+            self.generator.load_state({k: v.to(self.device) for k, v in state.items()})
 
     def configure_optimizers(self):
         o = self.config.optim
@@ -255,9 +335,8 @@ def main():
     print("RUN " + json.dumps(meta))
 
     seed_everything(config.compute.seed, workers=True)
-    from functions.loader import super_dataset
-    datamodule = super_dataset(legacy_data_config(config))
-    task = CaarmaTask(config, num_speakers, trials=np.loadtxt(config.data.trial_path, str))
+    task = CaarmaTask(config, num_speakers, trials=np.loadtxt(config.data.trial_path, str), run_dir=run_dir)
+    datamodule = task.data_component.datamodule(config.data)
     if config.init_checkpoint:
         state = torch.load(config.init_checkpoint, map_location="cpu")["state_dict"]
         missing, unexpected = task.load_state_dict(map_legacy_state_dict(state), strict=False)

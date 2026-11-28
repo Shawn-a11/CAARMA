@@ -38,38 +38,35 @@ class Component:
 
 @dataclass(frozen=True)
 class DataConfig:
+    """Where the data is (paths are not part of the run hash). How it is loaded is the `dataset` component."""
     train_manifest: str = field(metadata=_meta(False, "CSV with utt_paths, utt_spk_int_labels"))
     trial_path: str = field(metadata=_meta(False))
     eval_root: str = field(metadata=_meta(False))
+    model_cache_dir: str = field(default="", metadata=_meta(False, "cache for pretrained models (HuBERT, ReDimNet)"))
     num_speakers: Union[int, str] = "auto"   # "auto" = count labels in the manifest
-    crop_seconds: float = 3.0
-    sample_rate: int = 16000
     batch_size: int = 50                     # per device
     num_workers: int = field(default=4, metadata=_meta(False))
-    model_cache_dir: str = field(default="", metadata=_meta(False, "cache for pretrained models (HuBERT, ReDimNet)"))
-    augment: Dict[str, bool] = field(default_factory=lambda: {
-        "add_noise": False, "add_reverb": False, "drop_freq": False, "drop_chunk": False})
 
     def check(self) -> None:
         if self.num_speakers != "auto" and (not isinstance(self.num_speakers, int) or self.num_speakers < 2):
             raise ConfigError("data.num_speakers must be 'auto' or an integer >= 2")
-        allowed = {"add_noise", "add_reverb", "drop_freq", "drop_chunk"}
-        if set(self.augment) - allowed:
-            raise ConfigError(f"data.augment: unknown keys {sorted(set(self.augment) - allowed)}")
-        if self.crop_seconds <= 0 or self.batch_size < 2:
-            raise ConfigError("data.crop_seconds must be > 0 and data.batch_size >= 2")
+        if self.batch_size < 2:
+            raise ConfigError("data.batch_size must be >= 2")
 
 
 @dataclass(frozen=True)
 class SyntheticLossConfig:
     weight: Union[float, str] = "inverse_num_speakers"   # CAARMA: 1 / num_speakers
-    shared_softmax: bool = False                         # True: synthetic classes join the real softmax
+    shared_softmax: bool = False      # True: one softmax over real + synthetic classes (real rows see them as negatives)
+    shared_start_epoch: int = 0       # synthetic classes join the shared softmax from this epoch (MemVir: after warm-up)
 
     def check(self) -> None:
         if isinstance(self.weight, str) and self.weight != "inverse_num_speakers":
             raise ConfigError("synthetic.weight must be a number or 'inverse_num_speakers'")
         if not isinstance(self.weight, str) and self.weight < 0:
             raise ConfigError("synthetic.weight must be non-negative")
+        if self.shared_start_epoch < 0:
+            raise ConfigError("synthetic.shared_start_epoch must be >= 0")
 
 
 @dataclass(frozen=True)
@@ -118,6 +115,7 @@ class ExperimentConfig:
     features: Component
     encoder: Component
     loss: Component
+    dataset: Component = Component("manifest_audio")
     generator: Component = Component("none")
     critic: Component = Component("none")
     structure: Component = Component("none")

@@ -43,7 +43,9 @@ class ConfigSystemTest(unittest.TestCase):
         self.assertEqual(config.critic.params["schedule"], "paired")
         self.assertEqual((config.optim.lr, config.optim.warmup_steps, config.optim.decay_after_epoch,
                           config.optim.decay_gamma, config.optim.epochs), (2e-3, 2000, 16, 0.5, 30))
-        self.assertEqual((config.data.batch_size, config.data.crop_seconds), (50, 3.0))
+        self.assertEqual(config.data.batch_size, 50)
+        self.assertEqual((config.dataset.name, config.dataset.params["crop_seconds"]), ("manifest_audio", 3.0))
+        self.assertFalse(config.synthetic.shared_softmax)
         self.assertEqual((config.loss.params["margin"], config.loss.params["scale"]), (0.2, 30.0))
         self.assertEqual(config.data.train_manifest, "/data/train.csv")
 
@@ -98,7 +100,8 @@ class ConfigSystemTest(unittest.TestCase):
     def test_hash_changes_with_any_scientific_value(self):
         a = load_config(ROOT / "configs/experiments/caarma_3p11.yaml")
         for override in ("compute: {seed: 7}", "optim: {lr: 1.0e-3}", "generator: {name: none}",
-                         "data: {batch_size: 64}", "compute: {devices: 1}"):
+                         "data: {batch_size: 64}", "compute: {devices: 1}", "synthetic: {shared_softmax: true}",
+                         "dataset: {params: {crop_seconds: 2.0}}"):
             path = self.write("x.yaml", f"base: base.yaml\nname: caarma_3p11\n{override}\n")
             self.assertNotEqual(run_hash(a), run_hash(load_config(path)), override)
 
@@ -106,6 +109,14 @@ class ConfigSystemTest(unittest.TestCase):
         flat = str(to_dict(load_config(ROOT / "configs/experiments/caarma_3p11.yaml"), scientific_only=True))
         for path in ENV.values():
             self.assertNotIn(path, flat)
+
+    def test_every_experiment_config_loads(self):
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("component validation imports torch")
+        for path in sorted((ROOT / "configs/experiments").glob("*.yaml")):
+            load_config(path, validate_components=True)
 
     def test_component_params_are_validated(self):
         try:
@@ -116,7 +127,9 @@ class ConfigSystemTest(unittest.TestCase):
         for override, message in (("loss: {params: {margn: 0.3}}", "unknown params"),
                                   ("loss: {params: {margin: 1.5}}", "margin"),
                                   ("critic: {params: {schedule: sometimes}}", "schedule"),
-                                  ("encoder: {name: resnet9000}", "Unknown encoder")):
+                                  ("encoder: {name: resnet9000}", "Unknown encoder"),
+                                  ("generator: {name: distribution, params: {noise: uniform}}", "noise"),
+                                  ("dataset: {params: {crop_seconds: -1}}", "crop_seconds")):
             path = self.write("x.yaml", f"base: base.yaml\nname: x\n{override}\n")
             with self.assertRaisesRegex(ConfigError, message):
                 load_config(path, validate_components=True)

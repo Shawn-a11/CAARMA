@@ -1,0 +1,8 @@
+# The test where synthetic speakers can matter: distribution speakers join the real softmax after epoch 16.
+# Compare with shared_softmax_midpoint (same schedule) and caarma_3p11.
+base: ../base/caarma_3p11.yaml
+name: shared_softmax_distribution
+generator:
+  name: distribution
+  params: {noise: residual, fit_epoch: 16, seed: 42}
+synthetic: {shared_softmax: true, shared_start_epoch: 16}
