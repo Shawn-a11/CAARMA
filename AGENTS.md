@@ -1,21 +1,30 @@
 # CAARMA Experiment Rules
 
-These rules apply to every new experiment branch, worktree and retry. Preserve
-the user's exact scientific request; a repair is not permission to change the
-method, learning rate, data, scoring or resource budget.
+These rules apply to every experiment run, code change, worktree and retry.
+Preserve the user's exact scientific request; a repair is not permission to
+change the method, learning rate, data, scoring or resource budget.
 
-## Branch and Submission Contract
+## Code, Config and Submission Contract
 
-- Name PSC experiment branches `exp/psc/<dataset>/<purpose>` or preserve an
-  existing `repro/psc/...` convention. Commit this file on each new experiment
-  branch, including branches created from older commits. Do not rewrite old runs.
-- Use the project PSC remote-runner skill, not raw `sbatch` or an older runner
-  to bypass a rejected review. Actual submission requires `--review` with a
-  fresh identity-bound receipt. A missing, failed or stale check blocks submit.
+- One codebase, every experiment a config. Experiments are config files under
+  `configs/experiments/`; they switch components by registered name only. An
+  experiment never forks the trainer. A new method is a new registered
+  implementation of an existing slot (see `docs/refactor_plan.md`).
+- Code changes go through branches and pull requests into `main`. A change to
+  the trainer or a shared component must pass the golden-trace parity test on
+  GPU before merge. Old `exp/...` and `repro/...` branches are kept as archive
+  tags; do not rewrite old runs.
+- An experiment's identity is the config hash (sha256 of the resolved
+  scientific config) plus the exact commit. Never start a run whose hash already
+  has a finished result unless an explicit rerun tag is set.
+- Submit through the project cluster skills (PSC runner, Delta skill), not raw
+  `sbatch` or an older runner to bypass a rejected review. Actual submission
+  requires a fresh identity-bound receipt. A missing, failed or stale check
+  blocks submit.
 - Freeze a clean full Git commit. Bind the review to the exact commit, remote
-  repository, launcher, config, entrypoint, relevant helpers, this rule file,
+  repository, config hash, entrypoint, relevant components, this rule file,
   resources, environment identity and evidence hashes. Any change requires a
-  refreshed review; inherited results from another branch are not proof.
+  refreshed review; results from another commit or config are not proof.
 - Before a retry, preserve a separate failure incident and read the failure
   ledger plus relevant earlier incidents. Repair the actual failing call path,
   not merely its installed dependencies. Add a regression that exposes it.
