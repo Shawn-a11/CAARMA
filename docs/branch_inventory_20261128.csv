@@ -1,0 +1,286 @@
+branch,date,ahead,on_origin,worktree,dirty,tip_results,best,subject
+refactor/plan-draft,2026-11-28,36,False,/Users/shawn/CAARMA/.worktrees/refactor-plan-draft,0,0,,docs: config-driven refactor plan; AGENTS.md rules for one codebase with config-hash exper
+exp/psc/vox1/norm-drift-probe-20261108,2026-11-09,34,False,/Users/shawn/CAARMA/.worktrees/vox1-norm-drift-probe-20261108,0,0,,diagnostic: probe launcher array CONDITION_SETS (GROUPS is a bash builtin; incident 503445
+exp/psc/vox1/source-reparam-speaker-20261124,2026-11-09,35,False,/Users/shawn/CAARMA/.worktrees/vox1-source-reparam-speaker-20261124,13,0,,pipeline v5: diffusion scale test with the production fit settings (gate 50359180)
+exp/psc/vox1/source-repulsor-diffusion-20261109,2026-11-09,35,False,/Users/shawn/CAARMA/.worktrees/vox1-source-repulsor-diffusion-20261109,9,0,,pipeline v5: diffusion scale test with the production fit settings (gate 50359180)
+exp/psc/vox1/synthetic-pipeline-20261108,2026-11-08,32,False,/Users/shawn/CAARMA/.worktrees/vox1-synthetic-pipeline-20261108,0,0,,pipeline v2: negative-control contract test uses the contract bound
+exp/psc/vox1/placed-shaped-ft-20261107,2026-11-07,28,False,/Users/shawn/CAARMA/.worktrees/vox1-placed-shaped-ft-20261107,0,0,,test: FixedIdentityLoss file test covers the midpoint and placed files only (placed_shaped
+exp/psc/vox1/live-identity-scratch-20261105,2026-11-05,27,False,/Users/shawn/CAARMA/.worktrees/vox1-live-identity-scratch-20261105,0,0,,exp(psc): from-scratch 3.11 recipe with synthetic identities placed against live centres (
+exp/psc/vox1/placed-identity-ft-20261105,2026-11-05,26,False,/Users/shawn/CAARMA/.worktrees/vox1-placed-identity-ft-20261105,0,0,,exp(psc): log an fp32 EER and the fp16 norm-overflow count beside the AMP EER
+exp/psc/vox1/3p11-full-method-lsyn0p5-20261104,2026-11-04,27,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-full-method-lsyn0p5-20261104,0,0,,"exp(psc): J1 full method with synthetic loss weight 0.5, and its J0 share probe"
+exp/psc-cluster-random4,2026-11-01,110,True,/Users/shawn/CAARMA,134,0,,analysis: VoxCeleb2 test report with bootstrap intervals over 118 speakers
+exp/psc/vox2test/rescoring-e9-r1-20261101,2026-11-01,44,False,/Users/shawn/CAARMA/.worktrees/vox2test-e9r1-20261101,0,0,,diag(psc): re-score E9 and R1 on Vox1-O and the VoxCeleb2 test list
+exp/psc/vox2test/rescoring-20261027,2026-10-31,43,False,/Users/shawn/CAARMA/.worktrees/vox2test-rescoring-20261027,0,0,,fix(diag): record fp16 scorer overflow and keep fp32 (49935204); retry VoxCeleb2 test scor
+exp/psc/vox1/3p11-pk-session-20261026,2026-10-27,27,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-pk-session-20261026,0,0,,exp(psc): step 1 arm R1 (synthetic sample = norm-preserving parents' mean midpoint + real 
+exp/psc/vox1/train-embeddings-20261027,2026-10-27,43,False,/Users/shawn/CAARMA/.worktrees/train-embeddings-20261027,0,0,,"diag(psc): frozen 3.11 embeddings of Vox1 dev training crops (step 3b generator study, ste"
+exp/psc/vox1/error-analysis-20261025,2026-10-25,41,False,/Users/shawn/CAARMA/.worktrees/error-analysis-20261025,0,0,,fix(diag): pass str path to torch.load(mmap=True) for PSC torch 2.1
+exp/psc/vox1/3p11-pk10x5-20261024,2026-10-24,24,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-pk10x5-20261024,0,0,,"exp(psc): Vox1 3.11 Full CAARMA with a 10x5 P x K sampler (A1 all anchors, A0 first anchor"
+exp/psc/vox1/3p11-synth-k20-20261023,2026-10-23,24,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-synth-k20-20261023,0,0,,exp(psc): Vox1 3.11 Full CAARMA with 20 samples per synthetic class
+exp/psc/vox1/3p11-synw-0p01-20261023,2026-10-23,23,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-synw-0p01-20261023,0,0,,exp(psc): Vox1 3.11 Full CAARMA with L_syn weight 0.01
+exp/psc/vox1/single-gpu-full309-last-resume-20260928,2026-10-23,22,False,,,0,,results_psc: preserve submission records and review receipts before worktree removal
+exp/psc/vox1/single-gpu-full309-last-resume-fix-20260930,2026-10-23,24,False,,,0,,results_psc: preserve submission records and review receipts before worktree removal
+exp/psc/vox1v2/full-caarma-resume-callback-fix-20260927,2026-10-23,37,False,,,0,,results_psc: preserve submission records and review receipts before worktree removal
+exp/psc/vox1/3p11-synth-k5-20261022,2026-10-22,23,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-synth-k5-20261022,0,0,,exp(psc): Vox1 3.11 Full CAARMA with 5 samples per synthetic class
+exp/psc/vox1v2/full-method-finalizer-manifest-fix,2026-10-22,40,False,/Users/shawn/CAARMA/.worktrees/vox1v2-full-method-finalizer-manifest-fix,0,0,,"docs(results): correct mainline index controls, metric and commit references"
+exp/psc/vox1/position-tgrad-pilot-20261021,2026-10-21,33,False,/Users/shawn/CAARMA/.worktrees/position-tgrad-pilot-20261021,2,2,,"Add Stage 1 H1 t-gradient identifiability pilot (streaming, heldout primary)"
+exp/psc/vox1/position-abc-medium-20261020,2026-10-20,27,False,,,1,,"exp(psc): freeze medium CRP position diagnostic, one V100 hour"
+exp/psc/vox1/position-abc-pathfix-20261020,2026-10-20,28,False,,,1,,fix(psc): isolate diagnostic imports and audit lazy modules passively
+exp/psc/vox1/position-exp1-20261020,2026-10-20,30,False,,,3,,Prepare guarded single-allocation Exp1 execution
+exp/psc/vox1/position-exp1-json-fix-20261020,2026-10-20,32,False,/Users/shawn/CAARMA/.worktrees/position-exp1-json-fix-20261020,0,2,,Disable scheduler requeue for single authorized Exp1 retry
+exp/psc/vox1/3p11-crp-20261013,2026-10-13,25,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-crp-20261013,0,0,,fix(crp): split 3.11 G-step discriminator output at the synthetic count
+exp/psc/vox1/3p11-full-method-20261013,2026-10-13,26,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-full-method-20261013,0,0,,exp(psc): Vox1 3.11 Full CAARMA + full method (CRP + SLERP + Projection-D)
+exp/psc/vox1/3p11-projection-d-20261013,2026-10-13,23,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-projection-d-20261013,0,0,,"exp(psc): Vox1 3.11 Full CAARMA + Projection-D only, from scratch"
+exp/psc/vox1v2/baseline-fp32-rescore-20261013,2026-10-13,38,False,/Users/shawn/CAARMA/.worktrees/vox1v2-baseline-fp32-rescore-20261013,0,0,,exp(psc): inference-only FP32 re-score of Vox1V2 pure MFA 45839231
+exp/psc/vox1v2/crp-from-scratch-48h-20261013,2026-10-13,36,False,,,0,,test(crp): compare non-empty source histories across ranks
+exp/psc/vox1v2/full-method-20261013,2026-10-13,38,False,/Users/shawn/CAARMA/.worktrees/vox1v2-full-method-20261013,0,0,,fix(config): keep YAML-1.1 numeric literals in Vox1V2 full-method config
+exp/psc/vox1v2/projection-d-identity-fix-20261013,2026-10-13,37,False,,,0,,docs: record replacement job 49092186 and receipt recovery
+exp/psc/vox1/projection-d-lr2e3,2026-10-05,30,False,,,0,,docs: record blocked PSC projection submission
+exp/psc/vox1v2/crp-from-scratch,2026-10-05,34,False,,,0,,fix: compare CRP to from-scratch Vox1V2 control
+exp/psc/vox1v2/projection-d-from-scratch,2026-10-05,34,False,,,0,,fix: compare Projection-D to from-scratch Vox1V2 control
+exp/psc/vox1/3p11-full-crp-single-gpu,2026-10-02,22,False,/Users/shawn/CAARMA/.worktrees/vox1-3p11-full-crp-single-gpu,3,0,,fix(crp): key cache by physical batch identity
+exp/psc/vox1/single-gpu-full309-resume-callback-api-fix-20261002,2026-10-02,24,False,/Users/shawn/CAARMA/.worktrees/vox1-single-gpu-full309-resume-callback-api-fix-20261002,2,0,,fix: adapt single-gpu resume callback API
+exp/psc/vox1v2/full-caarma-resume-callback-api-fix-20261002,2026-10-02,37,False,/Users/shawn/CAARMA/.worktrees/vox1v2-full-caarma-resume-callback-api-fix-20261002,1,0,,fix: adapt vox1v2 resume callback API
+exp/psc/vox1/single-gpu-full309-equalbatch,2026-09-27,19,False,/Users/shawn/CAARMA/.worktrees/vox1-single-gpu-full309-equalbatch,2,0,,docs: record incomplete single GPU staging
+exp/psc/vox1/full-caarma309-autoresearch-dlr1e4-20260926,2026-09-26,35,False,,,0,,exp: register Vox1 Full CAARMA discriminator lr 1e-4
+exp/psc/vox1/full-caarma309-autoresearch-lr5e4-20260926,2026-09-26,36,False,,,0,,fix: bind low-lr launcher to candidate entrypoint
+exp/psc/vox1/full-caarma309-autoresearch-wd1e6-20260926,2026-09-26,35,False,,,0,,exp: register Vox1 Full CAARMA weight decay 1e-6
+exp/psc/vox1v2/full-caarma-scratch-resume-retry-20260926,2026-09-26,34,False,,,0,,fix: support staged archive identity for vox1v2 resume
+exp/psc/vox1/full-caarma309-autoresearch-20260922,2026-09-22,34,False,,,0,,fix(psc): rebuild Vox1 autoresearch archive identity
+exp/psc/vox1/full-caarma309-weight-decay1e8-20260922,2026-09-22,33,False,,,1,,exp(psc): test Vox1 Full CAARMA weight decay 1e-8
+exp/psc/vox1v2/full-caarma-scratch-resume-20260922,2026-09-22,33,False,,,0,,fix(psc): validate staged archive commit markers
+exp/psc/vox1/full-caarma309-round2-20260921,2026-09-21,32,False,,,4,,feat(psc): add isolated Full CAARMA decay and adversarial-weight trials
+exp/psc/vox1/full-caarma309-autoresearch-20260920,2026-09-20,31,False,,,4,,feat(psc): add bounded Vox1 Full CAARMA learning-rate reproduction study
+exp/psc/vox1v2/full-caarma-scratch-20260920,2026-09-20,31,False,,,2,,fix(psc): validate Vox1V2 scratch YAML through production loader
+exp/psc/vox1v2/best18-full-loader-retry,2026-09-18,29,False,,,2,,chore(psc): enforce per-branch identity-bound submission reviews
+exp/psc/vox1v2/mfa-matched-continuation,2026-09-17,27,False,,,0,,vox1v2 continuation launchers: restore the PyAV overlay for Vox2 M4A decode
+exp/psc/vox1/author309-aligned-ablations,2026-09-15,34,False,,,3,,Align author CAARMA ablation training labels with verified classifier mapping
+exp/psc/vox1/author309-crp-aligned-continuation,2026-09-15,34,False,,,3,,Align author CAARMA ablation training labels with verified classifier mapping
+exp/psc/vox1/author309-crp-continuation,2026-09-15,32,False,,,6,,Add PSC author Full CAARMA single-factor continuation experiments
+exp/psc/vox1/author309-label-alignment,2026-09-15,33,False,,,1,,Add read-only PSC author classifier label recovery and validation
+exp/psc/vox1/author309-projection-d-aligned-continuation,2026-09-15,34,False,,,3,,Align author CAARMA ablation training labels with verified classifier mapping
+exp/psc/vox1/author309-projection-d-continuation,2026-09-15,32,False,,,6,,Add PSC author Full CAARMA single-factor continuation experiments
+exp/psc/vox1/author309-slerp-aligned-continuation,2026-09-15,34,False,,,3,,Align author CAARMA ablation training labels with verified classifier mapping
+exp/psc/vox1/author309-slerp-continuation,2026-09-15,32,False,,,6,,Add PSC author Full CAARMA single-factor continuation experiments
+exp/psc/vox1/full-caarma-crp-projection-d,2026-09-15,31,False,,,9,,Add PSC Vox1 pairwise innovations with author-source scoring
+exp/psc/vox1/full-caarma-crp-slerp,2026-09-15,31,False,,,9,,Add PSC Vox1 pairwise innovations with author-source scoring
+exp/psc/vox1/full-caarma-slerp-projection-d,2026-09-15,31,False,,,9,,Add PSC Vox1 pairwise innovations with author-source scoring
+exp/psc/vox1/full-caarma-crp-slerp-projection-d,2026-09-14,30,False,,,0,,feat(psc): add Vox1 fresh-CRP SLERP Projection-D full package
+exp/psc/vox1/full-caarma-projection-d,2026-09-14,28,False,,,1,,Add PSC Vox1 Full CAARMA Projection-D independent ablation
+exp/psc/vox1/full-caarma-slerp,2026-09-14,29,False,,,1,,feat(psc): add matched Vox1 single-GPU Full CAARMA SLERP arm
+repro/psc/vox1/ecapa-large-at,2026-09-14,30,False,,,1,3.88,fix(ecapa): resume epoch-three full state with FP32 cosine scoring
+repro/psc/vox1/ecapa-large-baseline-to-full-caarma,2026-09-14,31,False,,,1,,Add PSC ECAPA baseline-to-Full continuation at source learning rate
+repro/psc/vox1/ecapa-large-full-caarma,2026-09-14,30,False,,,1,3.88,fix(ecapa): resume epoch-three full state with FP32 cosine scoring
+repro/psc/vox1/mfa-baseline-to-full-caarma,2026-09-14,28,False,,,1,,Add PSC single-GPU MFA best-checkpoint Full CAARMA continuation
+repro/psc/vox1/mfa-baseline-to-full-caarma-low-lr,2026-09-14,29,False,,,1,,Add PSC low-main-LR MFA to Full continuation control
+exp/psc/vox1/full-caarma-fresh-crp,2026-09-13,28,False,,,1,,Add PSC Vox1 Full CAARMA fresh-parent CRP arm
+exp/psc/vox1/mfa-matched-continuation,2026-09-13,24,False,,,0,,Add matched MFA and Full CAARMA continuations from fixed baselines
+exp/psc/vox1v2/mfa-baseline,2026-09-13,19,False,,,0,,Add PSC Vox1+Vox2 pure MFA baseline from scratch
+repro/psc/vox1/ecapa-large-baseline,2026-09-13,20,False,,,0,,Add PSC Vox1 ECAPA-LARGE single-GPU baseline
+repro/psc/vox1/full-caarma-from-scratch,2026-09-13,27,False,,,0,,Add PSC Vox1 single-GPU Full CAARMA scratch experiment
+repro/psc/vox1/mfa-baseline-count-aligned,2026-09-13,19,False,,,0,,Add PSC single-GPU Vox1 MFA baseline recipe
+repro/psc/vox1/mfa-full-step-aligned,2026-09-13,23,False,,,0,,Align four-GPU MFA CAARMA schedules to reference update budget
+repro/psc/vox1v2/full-caarma-from-scratch,2026-09-13,26,False,,,0,,Fix PyAV bootstrap and verify target runtime before data audit
+diagnostic/psc/vox1/author-checkpoint,2026-09-12,20,False,,,0,,Fix checkpoint mmap filename compatibility with Torch 2.1
+repro/psc/vox1/mfa-full-count-aligned,2026-09-12,22,False,,,0,,Add single-GPU MFA Full CAARMA count-aligned continuation
+repro/psc/vox1/mfa-to-full-caarma,2026-09-12,21,False,,,0,,Decouple MFA Full CAARMA continuation from author inference
+repro/psc/vox1/mfa-baseline,2026-09-11,18,False,,,1,,Add explicit author-runtime no-GAN reproduction with StepLR and SyncBN
+repro/mfa333-author-config-20260910,2026-09-10,17,False,,,1,3.75,Prepare author-informed MFA no-GAN baseline with direct full training
+repro/author309-120ep-gpu-layout,2026-09-07,18,False,,,0,,Respect enforced walltime with inline single-GPU throughput gate
+diagnostic/validate-author309-best-45189999,2026-09-06,17,False,,,0,,Add frozen author-runtime best-checkpoint validation
+diagnostic/validate-author309-crp-best,2026-09-06,38,False,,,0,,Prepare strict standalone validation of fresh-CRP best checkpoint
+diagnostic/validate-author309-w2k-best,2026-09-06,18,False,,,0,,Prepare standalone validation of warmup-2000 best checkpoint
+repro/author-309-runtime-paper-lr1e3,2026-09-05,16,False,,,0,,Add author 3.09 warmup-5000 diagnostic
+diagnostic/standalone-validate-44709891,2026-09-04,18,False,,,0,,Add standalone validation for Job 44709891
+research/fresh-observation-crp-author309,2026-09-04,37,False,,,0,,Align fresh CRP run with author runtime
+research/adaptive-geodesic-persistent-identity,2026-09-03,34,False,,,0,,Add staged AGPI screening launchers
+research/shared-angular-method-only-fix,2026-09-03,38,False,,,0,,Harden shared angular retry provenance
+research/persistent-boundary-softmax-pilot,2026-09-02,35,False,,,4,3.13,Gate PSB retries with runtime validation
+research/shared-angular-boundary-augmentation,2026-09-02,36,False,,,0,,Add shared angular boundary experiment
+exp/innovation-task-aligned-crp-reuse-diagnostic,2026-09-01,31,False,,,0,,Add task-aligned CRP diagnostic gate
+research/adaptive-geodesic-paperstar,2026-09-01,32,False,,,0,,Add adaptive geodesic full-chain launcher
+research/deep-layerwise-mlpd-paperstar,2026-09-01,31,False,,,6,3.19,Add deep layerwise MLP discriminator ablations
+research/lifecycle-crp-paperstar,2026-09-01,32,False,,,0,,Add lifecycle CRP full-chain launcher
+exp/psc-paper309-star-ablation-full-slerp-crp-mlpd-projection,2026-08-31,30,False,,,12,3.2,Fix Paper-Star PSC launchers
+research/wf-research-001-icassp2027-manifold,2026-08-31,8,False,,,0,,research: map manifold terms to prior objectives
+exp/psc-tuned-lr2e3-decay16-ablation-persistence-oneshot-projection-xavier,2026-08-30,25,False,,,2,3.12,Match one-shot control to fixed-NN pairing
+exp/psc-tuned-lr2e3-decay16-ablation-projection-crp-concat-xavier,2026-08-30,25,False,,,2,3.12,Match one-shot control to fixed-NN pairing
+exp/psc-tuned-lr2e3-decay16-crp-projection-slerpinit,2026-08-30,23,False,,,2,3.25,Add tuned CRP Projection-D SLERP-init arm
+exp/psc-tuned-lr2e3-decay16-crp-projection-xavier,2026-08-30,23,False,,,2,3.19,Add tuned CRP Projection-D Xavier arm
+exp/psc-tuned-lr2e3-decay16-fixednn-projection-xavier,2026-08-30,23,False,,,2,3.24,Add tuned fixed-NN Projection-D Xavier control
+exp/psc-tuned-lr2e3-decay16-method-controls,2026-08-30,22,False,,,0,,Add optimizer-matched CAARMA method controls
+exp/psc-tuned-lr2e3-decay16-missing-ablation-controls,2026-08-30,24,False,,,0,,Match one-shot control to fixed-NN pairing
+exp/psc-tuned-lr2e3-decay16-mlpd-control,2026-08-30,23,False,,,2,3.24,Add tuned lr2e3 MLP-D control
+exp/psc-table2-id2-lsyn-lr2e3-decay-e16,2026-08-29,18,True,,,2,3.08,Add optimizer-matched Table 2 Lsyn-only arm
+exp/psc-table2-id3-at-lr2e3-decay-e16,2026-08-29,16,True,,,0,,Add optimizer-matched Table 2 AT-only arm
+exp/psc-table2-id6-full309-lr2e3-decay-e16,2026-08-29,17,True,,,2,3.11,Add optimizer-matched full CAARMA Table 2 ID6 arm
+exp/psc-mfa-baseline-job44493754-locked-control,2026-08-28,16,True,,,0,,Add MFA control isolation submission gate
+exp/psc-mfa-job44493754-locked-lr2e3,2026-08-28,17,True,,,0,,Run locked MFA control with init_lr=2e-3
+exp/psc-mfa-job44493754-locked-lr5e4,2026-08-28,17,True,,,0,,Run locked MFA control with init_lr=5e-4
+exp/psc-mfa-job44493754-locked-margin015,2026-08-28,17,True,,,0,,Run locked MFA control with AM margin 0.15
+exp/psc-mfa-job44493754-locked-margin025,2026-08-28,17,True,,,0,,Run locked MFA control with AM margin 0.25
+exp/psc-mfa-lr15e4-from-job44607056,2026-08-28,19,True,,,0,,Harden MFA NCCL startup on PSC
+exp/psc-mfa-lr2e3-margin015-from-job44607056,2026-08-28,19,True,,,0,,Harden MFA NCCL startup on PSC
+exp/psc-mfa-lr2e3-once-decay-e16-from-job44607056,2026-08-28,19,True,,,0,,Harden MFA NCCL startup on PSC
+exp/psc-mfa-lr2e3-wd1e6-from-job44607056,2026-08-28,19,True,,,0,,Harden MFA NCCL startup on PSC
+exp/psc-vox1v2-full-crp-slerpinit-projection-source-schedule,2026-08-28,25,True,,,2,0.86,Run Vox1+2 CRP SLERP-init Projection-D transfer
+repro/mfa333-paper-text-no-gan-20260910,2026-08-28,16,False,,,0,,Add MFA control isolation submission gate
+exp/psc-control-mlpd-lambda001-lr1e3-dlr2e4-vs-hubert-ddp,2026-08-27,16,True,,,0,,Add tuned MLP-D fixed-lambda HuBERT control
+exp/psc-e3-class-ratio-16,2026-08-27,53,False,,,0,,Add 16-to-1 synthetic class capacity control
+exp/psc-final-matched-concat,2026-08-27,15,True,,,0,,Add matched-size Concat-D final-recipe ablation
+exp/psc-final-matched-oneshot-projection,2026-08-27,15,True,,,0,,Add matched top-k one-shot Projection-D ablation
+exp/psc-final-q-only-projection,2026-08-27,15,True,,,0,,Add final-recipe q-only ablation
+exp/psc-final-q-shuffled-projection,2026-08-27,15,True,,,0,,Add final-recipe q-shuffled ablation
+exp/psc-final-recipe-ablation-base,2026-08-27,14,True,,,0,,Add matched final-recipe ablation controls
+exp/psc-final-xavier-projection,2026-08-27,15,True,,,0,,Add Xavier final-recipe Projection-D control
+exp/psc-mfa-baseline-coarse-lr2e3,2026-08-27,15,True,,,0,,Experiment: coarse MFA baseline search at init_lr 2e-3
+exp/psc-mfa-baseline-coarse-lr5e4,2026-08-27,15,True,,,0,,Experiment: coarse MFA baseline search at init_lr 5e-4
+exp/psc-mfa-baseline-coarse-margin015,2026-08-27,15,True,,,0,,Experiment: coarse MFA baseline search at margin 0.15
+exp/psc-mfa-baseline-coarse-margin025,2026-08-27,15,True,,,0,,Experiment: coarse MFA baseline search at margin 0.25
+exp/psc-paper-table2-lsyn-only-328-matched-optimizer,2026-08-27,17,False,,,0,,Fix Lsyn-only optimizer protocol
+exp/psc-redimnet2-b6-caarma-resume-epoch5-to30,2026-08-27,16,True,,,2,0.34,Resume ReDimNet2 CAARMA from full Lightning state
+exp/psc-vox1v2-crp-persistent-hubert-ddp-retry,2026-08-27,24,False,,,0,,Fix Vox1+2 CRP DDP retry and add 8-GPU launcher
+exp/psc-audit-vox1v2-protocol,2026-08-26,22,False,,,0,,Audit Vox1+2 training and Vox1-O evaluation overlap
+exp/psc-paper-aligned-dlr16e3-v2,2026-08-26,16,False,,,0,,Tune paper-aligned discriminator LR to 1.6e-3
+exp/psc-paper-aligned-dlr4e4-v2,2026-08-26,16,False,,,0,,Tune paper-aligned discriminator LR to 4e-4
+exp/psc-paper-aligned-lambda00075-v2,2026-08-26,16,False,,,2,3.47,Tune paper-aligned lambda_adv to 0.0075
+exp/psc-paper-aligned-lambda0150-v2,2026-08-26,16,False,,,0,,Tune paper-aligned lambda_adv to 0.015
+exp/psc-paper-aligned-mlpd-controlled-ablation,2026-08-26,14,False,,,2,3.5,Add controlled paper-aligned MLP-D ablation
+exp/psc-paper-aligned-wd3e6-v2,2026-08-26,16,False,,,0,,Tune paper-aligned weight decay to 3e-6
+exp/psc-paper-mfa-conformer-baseline-333,2026-08-26,14,False,,,0,,Add PSC paper MFA-Conformer baseline control
+exp/psc-paper-table2-at-only-315,2026-08-26,15,False,,,0,,Add PSC Table 2 AT-only reproduction
+exp/psc-paper-table2-lsyn-only-328,2026-08-26,15,False,,,0,,Add PSC Table 2 Lsyn-only reproduction
+exp/psc-paper-table2-lsyn-only-328-audited,2026-08-26,16,False,,,0,,Fix Table 2 synthetic pair construction
+exp/psc-redimnet2-b6-crp-projection-caarma,2026-08-26,15,False,,,0,,Fix ReDimNet2 V100 memory usage
+exp/psc-redimnet2-b6-vox2lm-eval,2026-08-26,13,False,,,0,,Add PSC ReDimNet2-B6 architecture reference evaluation
+exp/psc-source-faithful-vox1v2-pyav-fix,2026-08-26,21,False,,,0,,Decode VoxCeleb2 M4A with isolated PyAV
+exp/psc-vox1v2-crp-persistent-hubert,2026-08-26,23,False,,,0,,Keep LERP in Vox1+2 CRP control
+exp/psc-e3-class-ratio-1,2026-08-25,52,False,,,0,,Configure E3 synthetic class ratio 1-to-1
+exp/psc-e3-class-ratio-1-rerun-exclude-v003,2026-08-25,54,False,,,2,3.5,Fix CRP coverage for one-to-one class capacity
+exp/psc-e3-class-ratio-8,2026-08-25,52,False,,,2,3.47,Configure E3 synthetic class ratio 8-to-1
+exp/psc-paper-aligned-dlr1e5,2026-08-25,15,False,,,2,3.44,Configure paper-aligned discriminator LR 1e-5
+exp/psc-paper-aligned-dlr5e5-v2,2026-08-25,16,False,,,2,3.48,Tune paper-aligned discriminator LR to 5e-5
+exp/psc-paper-aligned-dlr8e4-v2,2026-08-25,16,False,,,2,3.41,Tune paper-aligned discriminator LR to 8e-4
+exp/psc-paper-aligned-gan-controls,2026-08-25,14,False,,,0,,Add paper-aligned GAN control ablations
+exp/psc-paper-aligned-gan-tuning-base-v2,2026-08-25,15,False,,,0,,Make paper-aligned GAN controls auditable
+exp/psc-paper-aligned-lambda0000-v2,2026-08-25,16,False,,,2,3.44,Tune paper-aligned lambda_adv to zero
+exp/psc-paper-aligned-lambda0005-v2,2026-08-25,16,False,,,2,3.4,Tune paper-aligned lambda_adv to 0.005
+exp/psc-paper-aligned-lambda001,2026-08-25,15,False,,,2,3.38,Configure paper-aligned fixed lambda 0.01
+exp/psc-paper-aligned-lambda0020-v2,2026-08-25,16,False,,,2,3.45,Tune paper-aligned lambda_adv to 0.02
+exp/psc-paper-aligned-lambda005,2026-08-25,15,False,,,2,3.49,Configure paper-aligned fixed lambda 0.05
+exp/psc-paper-aligned-source-schedule,2026-08-25,15,False,,,2,3.62,Configure paper-aligned source GAN schedule
+exp/psc-source-faithful-vox1v2-m4a-fix,2026-08-25,20,False,,,0,,Decode VoxCeleb2 M4A through PSC FFmpeg backend
+exp/psc-concat-crp-persistent-synth-exclude-v010,2026-08-24,39,True,,,0,,PSC: exclude faulty v010 node
+exp/psc-e2-powered-crp-beta75-exclude-v010,2026-08-24,50,True,,,0,,PSC: exclude faulty v010 node
+exp/psc-e3-natural-cluster-projection-v010,2026-08-24,46,False,,,2,3.62,Rerun PSC E3 excluding v010
+exp/psc-powered-crp-beta05-exclude-v010,2026-08-24,51,True,,,0,,PSC: exclude faulty v010 node
+exp/psc-pure-natural-cluster-exclude-v010,2026-08-24,52,True,,,0,,PSC: exclude faulty v010 node
+exp/psc-sample-ratio-projection-topk-v010,2026-08-24,53,False,,,2,3.6,Add PSC ratio-2 Projection-D top-k experiment
+exp/psc-source-faithful-gamma07,2026-08-24,15,True,,,2,,repro(lr): source-faithful lr_scheduler_gamma=0.7
+exp/psc-source-faithful-m015,2026-08-24,15,True,,,0,,repro(am): source-faithful am_margin=0.15
+exp/psc-source-faithful-m015-exclude-v010,2026-08-24,16,True,,,0,,PSC: exclude faulty v010 node from DDP jobs
+exp/psc-source-faithful-m018,2026-08-24,15,True,,,2,,repro(am): source-faithful am_margin=0.18
+exp/psc-source-faithful-m022,2026-08-24,15,True,,,2,,repro(am): source-faithful am_margin=0.22
+exp/psc-source-faithful-s26,2026-08-24,15,True,,,2,3.63,repro(am): source-faithful am_scale=26
+exp/psc-source-faithful-s28,2026-08-24,15,True,,,2,,repro(am): source-faithful am_scale=28
+exp/psc-source-faithful-s28-slerp,2026-08-24,16,True,,,0,,source-faithful s28: replace Euclidean mixup with SLERP on unit hypersphere
+exp/psc-source-faithful-s28-slerp-exclude-v010,2026-08-24,17,True,,,0,,PSC: exclude faulty v010 node
+exp/psc-source-faithful-s32,2026-08-24,15,True,,,0,,repro(am): source-faithful am_scale=32
+exp/psc-source-faithful-s34,2026-08-24,15,True,,,2,3.61,repro(am): source-faithful am_scale=34
+exp/psc-source-faithful-seed0,2026-08-24,15,True,,,2,,repro(seed): run source-faithful with seed=0
+exp/psc-source-faithful-seed123,2026-08-24,15,True,,,0,,repro(seed): source-faithful seed=123
+exp/psc-source-faithful-seed123-exclude-v010,2026-08-24,16,True,,,0,,PSC: exclude faulty v010 node from DDP jobs
+exp/psc-source-faithful-vox1v2,2026-08-24,15,True,,,0,,repro(vox1v2): add VoxCeleb1+VoxCeleb2 large-scale reproduction
+exp/psc-source-faithful-vox1v2-36h-exclude-v010,2026-08-24,16,False,,,0,,Run PSC Vox1+2 for 36h excluding v010
+exp/psc-class-ratio,2026-08-23,51,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-concat-crp-bs13,2026-08-23,39,True,,,0,,Align effective global batch to ~50: batch_size 13 per rank
+exp/psc-concat-crp-persistent-synth,2026-08-23,38,True,,,4,3.58,Wire --config CLI argument into cli_main (fix PSC launch)
+exp/psc-corrected-concat,2026-08-23,49,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-crp-persistent-bs13,2026-08-23,37,True,,,0,,Align effective global batch to ~50: batch_size 13 per rank
+exp/psc-crp-persistent-synth,2026-08-23,36,True,,,2,,"Port CRP persistent-synth (spectral MLP-D, top-4 pool) to PSC"
+exp/psc-e0-xavier-control,2026-08-23,46,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-e1-slerp-init,2026-08-23,47,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-e2-powered-crp-beta75,2026-08-23,49,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-mlpd-devselected-final-eval,2026-08-23,32,True,,,2,,"PSC MLP-D dev-selected end-to-end: add --mode eval, train on dev trial, final Vox1-O eval "
+exp/psc-mlpd-jointlsyn-bs13,2026-08-23,31,True,,,0,,Align effective global batch to ~50: batch_size 13 per rank (exp/psc-mlpd-jointlsyn-bs13)
+exp/psc-paper-exact-bs13,2026-08-23,15,True,,,0,,Align effective global batch to ~50: batch_size 13 per rank (exp/psc-paper-exact-bs13)
+exp/psc-paper-exact-repro-309,2026-08-23,14,True,,,2,,Add paper-exact arm: constant lr after warmup (no source StepLR decay)
+exp/psc-powered-crp-beta05,2026-08-23,50,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-projection-crp-bs13,2026-08-23,37,True,,,0,,exp/psc-projection-crp-bs13: Align effective global batch to ~50: batch_size 13 per rank
+exp/psc-projection-crp-persistent-synth,2026-08-23,36,True,,,2,,Port persistent CRP + Projection-D (ladder row D) to PSC
+exp/psc-pure-natural-cluster,2026-08-23,51,True,,,4,3.5,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-q-only,2026-08-23,44,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-q-shuffled,2026-08-23,44,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-sample-ratio,2026-08-23,52,True,,,2,,fix(train): use os.path.join for trial audio paths in similarity_score
+exp/psc-source-faithful-margin025,2026-08-23,15,True,,,2,,"tune(repro-309): increase am_margin 0.2->0.25, am_scale 30->32"
+exp/psc-source-faithful-repro-309,2026-08-23,14,True,,,2,,Fix source-faithful launcher self-location for 3.09 repro
+exp/psc-tuned-repro-309-vox1,2026-08-23,15,True,,,2,,Tuned 3.09 repro on Vox1-only with locked AutoResearch recipe
+exp/fix-psc-paper-method-hubert-slerp-ddp,2026-08-21,13,False,,,2,,Add paper-aligned HuBERT CAARMA arm
+exp/psc-bridges2-caarma-reproduction,2026-08-21,12,True,,,0,,Use accepted PSC GPU shape for env repair
+exp/psc-e3-natural-cluster-projection,2026-08-21,45,True,,,2,,Port E3 natural-cluster Projection-D to PSC
+researchstudio-method-ratio-plan,2026-08-12,41,True,,,0,,Require literature grounding for research ideas
+exp/ablation-synthetic-real-sample-ratio-e3-ddp,2026-08-10,47,True,,,0,,Expose achieved synthetic sample ratio
+exp/ablation-synthetic-real-class-ratio-e3-ddp,2026-08-06,46,True,,,0,,Add E3 synthetic class ratio sweep controls
+exp/ablation-cluster-random4-slerp-projection-persistent-synth-ddp,2026-07-30,45,True,,,0,,Add cluster-random candidate ablation
+exp/ablation-powered-crp-beta05-slerp-projection-persistent-synth-ddp,2026-07-30,45,True,,,0,,Add powered CRP beta 0.5 experiment
+exp/ablation-pure-natural-cluster-slerp-projection-persistent-synth-ddp,2026-07-30,46,True,,,0,,Add pure natural-cluster candidate experiment
+exp/ablation-corrected-concat-slerp-crp-persistent-synth-ddp,2026-07-29,44,True,,,0,,Enable corrected concat discriminator on E1
+exp/infrastructure-e1-crp-variants,2026-07-29,43,True,,,0,,Add matched E1 CRP experiment variants
+exp/innovation-natural-cluster-slerp-projection-persistent-synth-ddp,2026-07-29,44,True,,,0,,Enable natural-cluster candidates on E1
+exp/innovation-powered-crp-slerp-projection-persistent-synth-ddp,2026-07-29,44,True,,,0,,Enable powered CRP on E1
+exp/control-corrected-projection-mlpd-crp-persistent-synth-ddp,2026-07-28,41,True,,,0,,Add configurable synthetic prototype initialization
+exp/innovation-slerp-initialized-projection-crp-persistent-synth-ddp,2026-07-28,42,True,,,0,,Enable SLERP-initialized synthetic prototypes
+exp/autoresearch-joint-lsyn-mlpd-baseline-tuning-ddp,2026-07-27,31,True,,,0,,Add leakage-safe development split for MLP-D tuning
+exp/control-corrected-popularity-crp-persistent-synth-ddp,2026-07-27,39,True,,,0,,Handle aliased CRP states in occupancy audit
+exp/fix-autoresearch-torchaudio-loader-deadlock,2026-07-27,33,True,,,0,,"fix: replace torchaudio.load with soundfile.read in load_audio, and revert multiprocessing"
+exp/innovation-natural-cluster-crp-corrected-persistent-synth-ddp,2026-07-27,39,True,,,0,,Add Natural-Cluster CRP candidate pools
+exp/innovation-natural-cluster-crp-persistent-synth-ddp,2026-07-27,37,True,,,0,,Add Natural-Cluster CRP candidate pools
+exp/autoresearch-caarma-baseline-tuning-ddp,2026-07-26,26,True,,,0,,Add restricted CAARMA baseline autotuning loop
+exp/diagnostic-crp-occupancy-audit,2026-07-26,36,True,,,0,,Add per-epoch CRP occupancy timeline logging
+exp/innovation-explicit-match-projection-crp-persistent-synth-ddp,2026-07-24,36,True,,,0,,Add explicit prototype matching experiment
+exp/innovation-fisher-ucb-crp-persistent-synth-ddp,2026-07-21,35,True,,,0,,Add Fisher-UCB persistent class reuse
+exp/innovation-prototype-only-virtual-speakers-ddp,2026-07-21,30,True,,,0,,Add prototype-only virtual speaker negatives
+exp/ablation-q-only-projection-crp-persistent-synth-ddp,2026-07-11,38,True,,,0,,Show discriminator accuracy in progress
+exp/ablation-q-shuffled-projection-crp-persistent-synth-ddp,2026-07-11,38,True,,,0,,Show discriminator accuracy in progress
+exp/ablation-concat-mlpd-crp-persistent-synth-ddp,2026-07-06,36,True,,,0,,Add concat-conditioned MLP-D CRP ablation
+exp/ablation-projection-mlpd-oneshot-slerp-ddp,2026-07-06,36,True,,,0,,Add projection MLP-D one-shot SLERP ablation
+exp/innovation-gender-dpp-crp-persistent-synth-ddp,2026-07-06,35,True,,,0,,Add projection MLP-D CRP experiment
+exp/innovation-projection-mlpd-crp-persistent-synth-ddp,2026-07-06,35,True,,,0,,Add projection MLP-D CRP experiment
+exp/ablation-at-only-ddp,2026-07-05,26,True,,,0,,Sync experiment output artifacts
+exp/ablation-lsyn-only-ddp,2026-07-05,29,True,,,0,,Sync experiment output artifacts
+exp/ablation-mlp-discriminator-ddp-baseline,2026-07-05,26,True,,,0,,Sync experiment output artifacts
+exp/baseline-plain-mfa-ddp,2026-07-05,27,True,,,0,,Sync experiment output artifacts
+exp/ddp-4gpu-v100,2026-07-05,19,True,,,0,,Sync experiment output artifacts
+exp/ddp-4gpu-v100-source_code,2026-07-05,20,True,,,0,,Sync experiment output artifacts
+exp/fix-lambda-adv-source-control-law-ddp,2026-07-05,21,True,,,0,,Sync experiment output artifacts
+exp/innovation-aug-per-sample-ddp,2026-07-05,23,True,,,0,,Sync experiment output artifacts
+exp/innovation-boundary-utility-crp-persistent-synth-ddp,2026-07-05,38,True,,,0,,Sync experiment output artifacts
+exp/innovation-crp-persistent-synth-ddp,2026-07-05,35,True,,,0,,Sync experiment output artifacts
+exp/innovation-feedback-crp-persistent-synth-ddp,2026-07-05,36,True,,,0,,Sync experiment output artifacts
+exp/innovation-full-aug-ddp,2026-07-05,22,True,,,0,,Sync experiment output artifacts
+exp/innovation-gender-medium-hard-crp-persistent-synth-ddp,2026-07-05,38,True,,,0,,Sync experiment output artifacts
+exp/innovation-hard-class-aug-ddp,2026-07-05,34,True,,,0,,Sync experiment output artifacts
+exp/innovation-hard-gender-crp-persistent-synth-ddp,2026-07-05,37,True,,,0,,Sync experiment output artifacts
+exp/innovation-hubert-ll60k-ddp,2026-07-05,20,True,,,0,,Sync experiment output artifacts
+exp/innovation-joint-lsyn-ddp,2026-07-05,29,True,,,0,,Sync experiment output artifacts
+exp/innovation-margin-schedule-ddp,2026-07-05,30,True,,,0,,Sync experiment output artifacts
+exp/innovation-mixup-dedup-ddp,2026-07-05,28,True,,,0,,Sync experiment output artifacts
+exp/innovation-mixup-gender-ddp,2026-07-05,32,True,,,0,,Sync experiment output artifacts
+exp/innovation-mixup-nationality-ddp,2026-07-05,27,True,,,0,,Sync experiment output artifacts
+exp/innovation-mlpd-slerp-vmf-ddp,2026-07-05,27,True,,,0,,Sync experiment output artifacts
+exp/innovation-persistent-synth-ddp,2026-07-05,33,True,,,0,,Sync experiment output artifacts
+exp/innovation-redimnet-b6-ddp,2026-07-05,24,True,,,0,,Sync experiment output artifacts
+exp/innovation-redimnet-faithful-ddp,2026-07-05,30,True,,,0,,Sync experiment output artifacts
+exp/innovation-slerp-ddp,2026-07-05,23,True,,,0,,Sync experiment output artifacts
+exp/innovation-slerpvmf-faithful-ddp,2026-07-05,28,True,,,0,,Sync experiment output artifacts
+exp/innovation-specaug-ddp,2026-07-05,20,True,,,0,,Sync experiment output artifacts
+exp/innovation-subcenter-ddp,2026-07-05,30,True,,,0,,Sync experiment output artifacts
+exp/innovation-vmf-ddp,2026-07-05,23,True,,,0,,Sync experiment output artifacts
+exp/innovation-wavlm-base-plus-ddp,2026-07-05,22,True,,,0,,Sync experiment output artifacts
+exp/innovation-wavlm-ddp,2026-07-05,21,True,,,0,,Sync experiment output artifacts
+exp/innovation-wavlm-wganpgp-ddp,2026-07-05,22,True,,,0,,Sync experiment output artifacts
+exp/match-source-faithfully,2026-07-05,10,True,,,0,,Sync experiment output artifacts
+exp/repro-3.09-one-shot,2026-07-05,26,True,,,0,,Sync experiment output artifacts
+exp/rewrite-algorithm2-correct-gan,2026-07-05,9,True,,,0,,Sync experiment output artifacts
+exp/source-faithful-mlpd-ddp,2026-07-05,27,True,,,0,,Sync experiment output artifacts
+main,2026-07-05,0,True,,,0,,Sync experiment output artifacts
+exp/innovation-gender-faithful-ddp,2026-06-22,32,True,,,0,,"Innovation (gender on faithful base): same-gender mixup pairing, rebuilt clean"
