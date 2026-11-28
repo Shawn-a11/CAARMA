@@ -1,0 +1,73 @@
+# CAARMA 3.11 recipe (Vox1-O EER 3.11%, job 44709891), expressed in the config schema.
+# Same values as config_psc_vox1_paper_aligned.yaml + train_paper_aligned.py. Experiments set `base:` to this file
+# and override only what they change.
+
+name: caarma_3p11
+
+data:
+  train_manifest: ${CAARMA_TRAIN_MANIFEST}
+  trial_path: ${CAARMA_TRIAL_PATH}
+  eval_root: ${CAARMA_VOX1_EVAL_ROOT}
+  model_cache_dir: ${CAARMA_HUBERT_CACHE}
+  num_speakers: auto
+  crop_seconds: 3.0
+  sample_rate: 16000
+  batch_size: 50
+  num_workers: 4
+  augment: {add_noise: false, add_reverb: false, drop_freq: false, drop_chunk: false}
+
+features:
+  name: fbank
+  params: {n_mels: 80}
+
+encoder:
+  name: mfa_conformer
+  params: {embedding_dim: 192, num_blocks: 6, output_size: 256}
+
+loss:
+  name: am_softmax
+  params: {margin: 0.2, scale: 30.0}
+
+generator:
+  name: midpoint
+
+critic:
+  name: hubert_mixup_d
+  params:
+    hubert_model_name: facebook/hubert-large-ls960-ft
+    freeze_hubert: false
+    lr: 2.0e-4
+    schedule: paired
+    reduction: sum
+    lambda_mode: dynamic
+    lambda_init: 0.25
+    lambda_floor: 1.0e-4
+    lambda_cap: 0.01
+
+structure:
+  name: none
+
+synthetic:
+  weight: inverse_num_speakers
+  shared_softmax: false
+
+optim:
+  lr: 2.0e-3
+  weight_decay: 1.0e-7
+  warmup_steps: 2000
+  decay_after_epoch: 16
+  decay_gamma: 0.5
+  epochs: 30
+
+compute:
+  devices: 4
+  num_nodes: 1
+  precision: 16-mixed
+  seed: 42
+  sync_batchnorm: false
+
+output:
+  run_root: ${CAARMA_RUN_ROOT}
+  title: caarma_3p11
+  save_top_k: 3
+  use_wandb: false

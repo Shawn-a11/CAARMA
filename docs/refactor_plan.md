@@ -108,7 +108,23 @@ Our current `AGENTS.md` requires one branch per experiment (`exp/psc/<dataset>/<
 - **New parts** (step 5): split after step 3 passes.
 - **Papers:** all six papers in section E of the board (HyperFace, INSIDE, Feature Transfer, RCG, REPA-E, MemVir) have been read; notes are in `results_psc/literature_deepread_20261122/notes.md`. New reading should focus on diffusion design for embeddings and conditional generation of many samples per class.
 
-## 8. Compute
+## 8. Status (28 Nov)
+
+Steps 1–2 started, using the author's 3.09 source (`caarma_original/`) and the 3.11 trainer (`train_paper_aligned.py`) as the reference behaviour:
+
+- `caarma/config.py`: typed schema (dataclasses, no new dependency), `base:` composition, `${ENV}` expansion, unknown-key and type errors, `run_hash` / `run_id`.
+- `caarma/registry.py`: six slots (`features`, `encoder`, `loss`, `generator`, `critic`, `structure`) with strict per-component params.
+- `caarma/components/`: `fbank`; `mfa_conformer`, `ecapa_tdnn`; `am_softmax`; generators `none`, `midpoint`; critics `none`, `hubert_mixup_d` (paired / source schedule, sum / mean reduction, dynamic / fixed λ_adv as params); structure `none`.
+- `configs/base/caarma_3p11.yaml` plus three experiments: `caarma_3p11`, `no_synthetic`, `no_critic`.
+- Tests: `tests/test_config_system.py` (config) and `tests/test_component_parity.py` (new loss / generator / critic vs the old code, numbers and gradients). **Not run yet**; they need a GPU host or Kaggle.
+
+Found while porting: `build_criterion` passed `m=`/`s=` but `amsoftmax_gan` reads `margin`/`scale`, so `am_margin`/`am_scale` were always ignored. No past result changes, because the defaults were the values used, but the new loss honours them.
+
+Mapped from the 3.11 trainer into explicit critic params: the paired D→G schedule; summed rather than averaged BCE terms; λ_adv carried across batches; the real/fake concatenation order; and warm-up on the main learning rate only.
+
+Next: the unified trainer (step 3), the golden trace on a GPU (step 0), then the parity run.
+
+## 9. Compute
 
 - **PSC Bridges-2:** offline for migration until about 14 Dec.
 - **NCSA Delta** (`bcey-delta-gpu`): about 1.1K GPU-hours left for the whole group, so save it for the parity trace and the single baseline rerun.

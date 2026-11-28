@@ -1,0 +1,4 @@
+# Control: midpoint synthetic speakers without the HuBERT discriminator (old "L_syn only", 3.08).
+base: ../base/caarma_3p11.yaml
+name: no_critic
+critic: {name: none}

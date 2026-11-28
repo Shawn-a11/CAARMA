@@ -1,0 +1,3 @@
+# Baseline rerun of the 3.11 recipe through the new trainer (parity check, step 3 of docs/refactor_plan.md).
+base: ../base/caarma_3p11.yaml
+name: caarma_3p11

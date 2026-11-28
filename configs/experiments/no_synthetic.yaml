@@ -1,0 +1,5 @@
+# Control: plain speaker training, no synthetic speakers and no critic (old "pure MFA", 3.27).
+base: ../base/caarma_3p11.yaml
+name: no_synthetic
+generator: {name: none}
+critic: {name: none}
