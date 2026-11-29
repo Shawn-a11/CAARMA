@@ -168,12 +168,19 @@ class PaCMAPRandomBatchTest(unittest.TestCase):
         rows = F.normalize(torch.randn(5, 192, generator=torch.Generator().manual_seed(2)), dim=1).to(DEVICE)
         loss(rows[:4], torch.tensor([0, 0, 0, 1], device=DEVICE))
         self.assertEqual(loss.filled.tolist(), [2, 1, 0])
-        stored = {tuple(r.tolist()) for r in loss.bank[0]}
-        self.assertEqual(stored, {tuple(rows[1].tolist()), tuple(rows[2].tolist())})
+        self.assertStored(loss.bank[0], rows[[1, 2]])
         torch.testing.assert_close(loss.bank[1, 0], rows[3])
         loss(rows[4:5], torch.tensor([0], device=DEVICE))                # replaces speaker 0's oldest (rows[1])
-        stored = {tuple(r.tolist()) for r in loss.bank[0]}
-        self.assertEqual(stored, {tuple(rows[2].tolist()), tuple(rows[4].tolist())})
+        self.assertStored(loss.bank[0], rows[[2, 4]])
+
+    def assertStored(self, slots, expected):
+        """Same rows in any slot order. Rows are stored after unit normalisation, so equal up to float rounding
+        (exact set equality failed on Delta job 24764336 by one float step)."""
+        self.assertEqual(len(slots), len(expected))
+        for row in expected:
+            self.assertTrue(any(torch.allclose(slot, row, atol=1e-6, rtol=0) for slot in slots))
+        for slot in slots:
+            self.assertTrue(any(torch.allclose(slot, row, atol=1e-6, rtol=0) for row in expected))
 
     def test_bank_is_saved_and_restored(self):
         loss = pacmap(self.N)
