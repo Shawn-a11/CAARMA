@@ -10,4 +10,4 @@
 - **Repair:** both job templates (`scripts/delta/golden_trace.sh`, the `tools/delta_launch.py` job) now use the Slurm working directory, and **exit 2 immediately (`WRONG_WORKDIR`)** if the code isn't there.
 - **Lesson:** Delta jobs submitted with `--chdir` must not `cd` to `SLURM_SUBMIT_DIR`; every job script checks it can see its own code before doing anything.
 - **Leftovers:** 5 small files in `/u/sge2/out/` (env.txt, missing.txt, unit_tests.txt, trace logs) from this job. Not removed (deletion needs approval).
-- **Status:** not resolved until the retry runs the tests and the golden trace.
+- **Status: resolved** by job 24747687 (commit `a1ccb6e`): the job ran in its staged folder, all 41 tests passed and the golden trace passed.

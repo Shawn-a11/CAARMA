@@ -14,7 +14,7 @@
   - `CaarmaTask` refuses to build if any module is in eval mode.
   - The trace comparison measures values below 1 on an absolute scale (accuracy is 0 in the first steps, which made the relative difference meaningless).
 - **Lesson:** a pretrained submodule's mode is part of the behaviour. Check the train/eval module count of old vs new before comparing numbers.
-- **Status:** not resolved until the golden trace passes.
+- **Status: resolved** by job 24747687 (see below).
 
 ## Retry: job 24747178 (commit `a5f2ed3`, 3 min 35 s)
 
@@ -27,3 +27,8 @@
 - **Repair:**
   1. The margin is fp32.
   2. The G step calls the generator once for the critic and once for the synthetic loss, in the old order. This is safe for every generator: midpoint is deterministic, distribution is seeded per batch, and CRP returns its cached plan.
+
+## Resolved: job 24747687 (commit `a1ccb6e`, 3 min 49 s)
+
+- 41/41 tests pass.
+- **Golden trace PASS in fp32 and 16-mixed, bit-identical.** Over 3 epochs × 12 batches (D and G each), every logged value (d_loss, am_loss, am_loss_syn, g_loss, λ_adv, both learning rates, total_loss) is exactly equal between the old 3.11 trainer and `caarma.train`, at every step. The final parameters differ by 0.0. The only non-zero difference is 9.5e-8 in a 16-mixed accuracy value, which is float printing.

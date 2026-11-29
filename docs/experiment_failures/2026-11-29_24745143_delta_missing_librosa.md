@@ -12,4 +12,4 @@
 - **Cause:** the job's environment step installed only the packages it listed, and the list missed `librosa` (and `asteroid_filterbanks`, imported by RawNet). Every component test that builds the fbank front end failed. The tests that passed never import `feature.fbanks`.
 - **Repair:** `scripts/delta/golden_trace.sh` now installs `librosa>=0.10.2` (works with numpy 2) and `asteroid_filterbanks==0.4.0`. It also runs a **pre-flight import of every module the trainers and tests use** before anything else, and exits 3 (`PREFLIGHT_IMPORT_FAILED`) on the first missing package.
 - **Scientific note:** requirements.txt pins `librosa==0.10.0`. The mel filterbank is the same across 0.10.x, and the old and new trainers share one environment, so the parity comparison is unaffected. The baseline rerun will record the versions it used.
-- **Status:** not resolved until the retry runs the smoke test and the golden trace.
+- **Status: resolved** by job 24747687 (commit `a1ccb6e`): the pre-flight import, all 41 tests (including the smoke test) and the golden trace passed.

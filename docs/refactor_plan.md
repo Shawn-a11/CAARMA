@@ -137,6 +137,8 @@ Also (29 Nov):
 
 Next: ReDimNet encoder (frozen / LoRA / full), PaCMAP structure loss, diffusion generator.
 
+**Step 0 + 3 verified (29 Nov, Delta job 24747687, commit `a1ccb6e`):** the unified trainer reproduces the 3.11 trainer **bit for bit** in fp32 and 16-mixed. Every logged value at every one of 36 D+G steps (3 epochs, warm-up and LR decay included) and every final parameter is identical. All 41 unit tests pass, including the end-to-end smoke test on real WAV files. Getting there took four fixes, each with an incident record: working directory, missing `librosa`, HuBERT train mode, fp32 margin + generator call order.
+
 ## 9. Compute
 
 - **PSC Bridges-2:** offline for migration until about 14 Dec.
