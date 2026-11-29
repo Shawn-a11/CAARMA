@@ -1,0 +1,17 @@
+# 2026-11-29 · Delta job 24746473 · golden trace fails: the new critic's HuBERT was in eval mode
+
+- **Job:** 24746473 (`gpuA40x4`, 1×A40, `/u/sge2/stage/caarma-golden-007ec95/job.sh`, commit `007ec95`), 3 min 46 s, exit 0.
+- **Passed:** the pre-flight import and **all 41 unit tests**, including the end-to-end trainer smoke test on real WAV files.
+- **Failed: golden-trace parity**, old 3.11 trainer vs `caarma.train`, in both fp32 and 16-mixed.
+  - State-dict keys match exactly (0 missing, 0 unexpected).
+  - The old trainer run twice is bit-identical (floor 0.0).
+  - LR and λ_adv sequences are identical.
+  - But the first values already differ: step-0 `d_loss` 1.38638 (old) vs 1.39236 (new); step-0 `am_loss` 12.297 vs 12.268. After 36 steps, losses differ by about 10% and the encoder BatchNorm running means by up to 5.9.
+- **Cause:** Lightning reported *"Found 406 module(s) in eval mode at the start of training"* for the new task, and 0 for the old one. `HubertModel.from_pretrained` returns HuBERT in eval mode. The old trainer builds `MixupDiscriminator(...).train()`; `HubertMixupCritic` did not call `.train()`. So the discriminator's dropout and layer-drop were off in the new trainer, changing the D loss and the random stream from the first update.
+- **Why the unit tests missed it:** the critic formula tests use a small stand-in network instead of HuBERT.
+- **Repair:**
+  - `HubertMixupCritic` builds `MixupDiscriminator(...).train()`.
+  - `CaarmaTask` refuses to build if any module is in eval mode.
+  - The trace comparison measures values below 1 on an absolute scale (accuracy is 0 in the first steps, which made the relative difference meaningless).
+- **Lesson:** a pretrained submodule's mode is part of the behaviour. Check the train/eval module count of old vs new before comparing numbers.
+- **Status:** not resolved until the golden trace passes.

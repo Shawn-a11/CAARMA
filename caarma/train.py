@@ -74,6 +74,10 @@ class CaarmaTask(LightningModule):
         self.register_buffer("discriminator_update_count", torch.zeros((), dtype=torch.long))
         if self.critic.active and hasattr(self.critic, "ddp_ignore"):
             self._ddp_params_and_buffers_to_ignore = self.critic.ddp_ignore("critic")
+        stray = [name for name, module in self.named_modules() if not module.training]
+        if stray:
+            raise RuntimeError(f"{len(stray)} module(s) built in eval mode (e.g. {stray[:3]}); training needs "
+                               "train mode everywhere, as in the 3.11 trainer")
 
     # ------------------------------------------------------------------ training
     def _lr(self, base, count, warmup):

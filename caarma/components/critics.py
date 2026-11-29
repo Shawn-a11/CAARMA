@@ -82,8 +82,11 @@ class HubertMixupCritic(RealismCritic):
         super().__init__()
         from model.discriminator_mix import MixupDiscriminator
         self.p = params
+        # from_pretrained returns HuBERT in eval mode; the 3.11 trainer trains the discriminator with its dropout
+        # and layer-drop active (MixupDiscriminator(...).train()). Without this the D loss differs from step 0
+        # (golden trace, job 24746473).
         self.net = MixupDiscriminator(hubert_model_name=params.hubert_model_name, cache_dir=model_cache_dir,
-                                      freeze_hubert=params.freeze_hubert)
+                                      freeze_hubert=params.freeze_hubert).train()
         self.lambda_adv = float(params.lambda_init)
 
     def updates(self, epoch, batch_idx):

@@ -113,7 +113,7 @@ def compare(old_trace, new_trace, old_state, new_state, tol):
             report["values"][key] = {"pass": False, "reason": f"length {len(a)} vs {len(b)}"}
             report["pass"] = False
             continue
-        worst = max((abs(x - y) / max(1e-12, abs(x)) for x, y in zip(a, b)), default=0.0)
+        worst = max((abs(x - y) / max(1.0, abs(x)) for x, y in zip(a, b)), default=0.0)   # relative above 1
         ok = worst <= tol
         report["values"][key] = {"pass": ok, "count": len(a), "max_rel_diff": worst, "first": a[:2], "last": a[-2:]}
         report["pass"] &= ok
