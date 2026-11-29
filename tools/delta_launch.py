@@ -35,7 +35,7 @@ JOB = """#!/bin/bash
 #SBATCH --cpus-per-task={cpus}
 #SBATCH --mem={mem}g
 set -euo pipefail
-cd "${{SLURM_SUBMIT_DIR:-$(pwd)}}"
+test -f caarma/train.py -a -f COMMIT || {{ echo "WRONG_WORKDIR $(pwd)"; exit 2; }}   # Slurm --chdir = staged folder
 module reset >/dev/null 2>&1
 module load pytorch-conda/2.8
 source /u/sge2/envs/caarma-pt28/bin/activate

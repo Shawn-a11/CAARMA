@@ -11,8 +11,10 @@
 #SBATCH --error=%x-%j.err
 
 set -euo pipefail
-HERE="${SLURM_SUBMIT_DIR:-$(pwd)}"
-cd "$HERE"
+# Slurm starts the job in --chdir (the staged folder). SLURM_SUBMIT_DIR is where sbatch was called (the home
+# directory), so it must not be used (incident 2026-11-29, job 24729087).
+HERE="$(pwd)"
+test -f "$HERE/tools/golden_trace.py" -a -d "$HERE/caarma" || { echo "WRONG_WORKDIR $HERE"; exit 2; }
 OUT="$HERE/out"; mkdir -p "$OUT"
 ENV_DIR=/u/sge2/envs/caarma-pt28
 export HF_HOME=/u/sge2/hf_cache CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE"
