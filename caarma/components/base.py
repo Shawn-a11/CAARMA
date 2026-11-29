@@ -73,6 +73,14 @@ class SyntheticGenerator(nn.Module):
     """
 
     fit_epoch: Optional[int] = None
+    # True when samples and class weights are detached: in a separate softmax they would train nothing, so the
+    # trainer refuses to build the task without synthetic.shared_softmax.
+    needs_shared_softmax: bool = False
+
+    def auxiliary_loss(self, embeddings: torch.Tensor, labels: torch.Tensor,
+                       class_weights: torch.Tensor) -> Optional[torch.Tensor]:
+        """A loss trained together with the encoder (e.g. a diffusion loss), already weighted; None = nothing."""
+        return None
 
     def generate(self, embeddings: torch.Tensor, labels: torch.Tensor,
                  class_weights: torch.Tensor) -> Optional[SyntheticBatch]:

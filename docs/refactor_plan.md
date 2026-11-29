@@ -142,7 +142,16 @@ Ported (29 Nov), not yet run on GPU:
 - Configs: `configs/base/redimnet2_b6.yaml` (provisional batch / lr / data, to settle with Massa), `redimnet2_frozen_check`, `redimnet2_lora`, `redimnet2_lora_pacmap`, `redimnet2_lora_pacmap_diffusion` (joint framework draft), `repulsor_diffusion`, `pacmap_3p11`.
 - Tests: `tests/test_remaining_components.py`.
 
-Open with Massa: identity-creating diffusion for CRP tables (2-D coordinates or 192-d?), the training data for the joint framework (Vox2), and the ReDimNet2 fine-tuning recipe.
+Added (29 Nov), not yet run on GPU: **`generator: identity_diffusion`**, our reading of Massa's joint framework. Until now the only diffusion in the code modelled utterance residuals; nothing created new speakers.
+- Identities: a diffusion over the class directions, or a Gaussian control. Recordings: a conditional diffusion, or the speaker-as-distribution model.
+- `auxiliary_loss` (new generator hook) adds the diffusion loss to the total. `joint: true` also trains the encoder; `joint: false` is the stop-gradient arm.
+- Kept identities must be as close to their nearest real speaker as real speakers are to each other (quantiles recomputed at every refresh), and not crowd each other. Rejections are counted and logged.
+- Its samples are detached, so the trainer refuses to build it without the shared softmax.
+- Configs: `joint_control`, `joint_diffusion`, `joint_diffusion_stopgrad`, `joint_diffusion_distribution`, `joint_gaussian_identity`. Test: `tests/test_identity_diffusion.py`, plus a trainer smoke test.
+
+**Known problem, `structure: pacmap`:** neighbours are same-speaker pairs, and a random batch of 50 from 1,211 speakers holds about one, so the loss mostly repels. It needs batches with several utterances per speaker, or nearest-neighbour pairs, before any run.
+
+Open with Massa: does the diffusion generate map coordinates or embeddings (`identity_diffusion` assumes embeddings), the training data for the joint framework (Vox2), and the ReDimNet2 fine-tuning recipe.
 
 **Step 0 + 3 verified (29 Nov, Delta job 24747687, commit `a1ccb6e`):** the unified trainer reproduces the 3.11 trainer **bit for bit** in fp32 and 16-mixed. Every logged value at every one of 36 D+G steps (3 epochs, warm-up and LR decay included) and every final parameter is identical. All 41 unit tests pass, including the end-to-end smoke test on real WAV files. Getting there took four fixes, each with an incident record: working directory, missing `librosa`, HuBERT train mode, fp32 margin + generator call order.
 

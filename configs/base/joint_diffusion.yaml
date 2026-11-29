@@ -1,0 +1,9 @@
+# Shared setting of the joint-diffusion comparison on the 3.11 recipe: no GAN critic (the diffusion replaces it), one
+# softmax for real and synthetic speakers from epoch 16, no structure loss (structure/pacmap takes neighbours from
+# same-speaker pairs, and a random batch of 50 out of 1,211 speakers holds about one; fix that before adding it).
+# PROVISIONAL until Massa confirms the formulation.
+base: caarma_3p11.yaml
+name: joint_control
+critic: {name: none}
+generator: {name: none}
+synthetic: {shared_softmax: true, shared_start_epoch: 16}

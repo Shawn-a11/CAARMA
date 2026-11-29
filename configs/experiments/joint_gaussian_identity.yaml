@@ -1,0 +1,4 @@
+# One change from joint_diffusion: identities come from a Gaussian, the control the identity diffusion has to beat.
+base: joint_diffusion.yaml
+name: joint_gaussian_identity
+generator: {params: {identity: gaussian}}

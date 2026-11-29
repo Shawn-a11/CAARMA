@@ -1,5 +1,9 @@
-# Joint framework draft (24 Nov meeting): ReDimNet2 + structure loss + diffusion-generated synthetic speakers in the
-# speaker loss, all trained together; the diffusion is fitted on the run's own embeddings at fit_epoch.
+# Joint framework draft (24 Nov meeting): ReDimNet2 + structure loss + a jointly trained diffusion whose new speakers
+# are extra classes in the same softmax. PROVISIONAL (see configs/base/redimnet2_b6.yaml); structure/pacmap still
+# needs batches with several utterances per speaker, or nearest-neighbour pairs, before this can be run.
 base: redimnet2_lora_pacmap.yaml
 name: redimnet2_lora_pacmap_diffusion
-generator: {name: repulsor_diffusion, params: {fit_epoch: 2}}
+generator:
+  name: identity_diffusion
+  params: {identity: diffusion, recordings: diffusion, joint: true, start_epoch: 2, refresh_every: 2}
+synthetic: {shared_softmax: true, shared_start_epoch: 2}

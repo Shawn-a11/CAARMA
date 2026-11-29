@@ -91,6 +91,43 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         for key, value in saved.items():
             torch.testing.assert_close(fresh.generator.state_tensors()[key], value)
 
+    def test_joint_identity_diffusion(self):
+        """The diffusion loss trains with the encoder and new speakers enter the shared softmax, in the real trainer."""
+        import torch.nn.functional as F
+        from pytorch_lightning import Trainer
+        from caarma.config import load_config
+        from caarma.registry import ConfigError
+        from caarma.train import CaarmaTask
+
+        text = (self.root / "exp.yaml").read_text()
+        old = "generator: {name: distribution, params: {noise: residual, fit_epoch: 1, seed: 3}}"
+        self.assertIn(old, text)
+        new = ("generator: {name: identity_diffusion, params: {start_epoch: 1, refresh_every: 1, bank_size: 8, "
+               "classes_per_batch: 4, steps: 8, hidden: 64}}")
+        path = self.root / "joint.yaml"
+        path.write_text(text.replace(old, new))
+        config = load_config(path, validate_components=True)
+        task = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str))
+        identities = F.normalize(torch.randn(8, 192, generator=torch.Generator().manual_seed(0)), dim=1)
+        task.generator._draw = lambda real, epoch: identities.to(real.device)
+        before = {name: value.clone() for name, value in task.generator.state_dict().items()}
+        trainer = Trainer(accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, limit_val_batches=0,
+                          logger=False, enable_checkpointing=False, num_sanity_val_steps=0, precision="16-mixed",
+                          enable_progress_bar=False)
+        trainer.fit(task, datamodule=task.data_component.datamodule(config.data))
+        metrics = trainer.callback_metrics
+        for name in ("generator_loss", "am_loss_syn", "total_loss"):
+            self.assertIn(name, metrics)
+            self.assertTrue(np.isfinite(float(metrics[name])), name)
+        after = task.generator.state_dict()
+        for part in ("identity_net", "utterance_net"):
+            self.assertTrue(any(name.startswith(part) and not torch.equal(before[name], after[name].cpu())
+                                for name in before), f"{part} did not train")
+
+        path.write_text(text.replace(old, new).replace("shared_softmax: true", "shared_softmax: false"))
+        with self.assertRaisesRegex(ConfigError, "shared_softmax"):
+            CaarmaTask(load_config(path), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

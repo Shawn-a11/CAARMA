@@ -1,0 +1,3 @@
+# Control: the same setting with no synthetic speakers and no diffusion loss.
+base: ../base/joint_diffusion.yaml
+name: joint_control

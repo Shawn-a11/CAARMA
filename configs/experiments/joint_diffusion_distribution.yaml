@@ -1,0 +1,5 @@
+# One change from joint_diffusion: recordings come from the speaker-as-distribution model. There is then no utterance
+# denoiser, so the diffusion loss covers identities only and reaches W but not the encoder.
+base: joint_diffusion.yaml
+name: joint_diffusion_distribution
+generator: {params: {recordings: distribution}}

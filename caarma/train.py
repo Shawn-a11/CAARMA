@@ -34,7 +34,7 @@ from pytorch_lightning.strategies import DDPStrategy
 
 import caarma.components  # noqa: F401  (registers implementations)
 from caarma.config import ExperimentConfig, load_config, run_hash, run_id, to_dict
-from caarma.registry import build
+from caarma.registry import ConfigError, build
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +75,9 @@ class CaarmaTask(LightningModule):
         if self.critic.active and hasattr(self.critic, "ddp_ignore"):
             self._ddp_params_and_buffers_to_ignore = self.critic.ddp_ignore("critic")
         allowed = tuple(f"encoder.{prefix}" for prefix in getattr(self.encoder, "eval_prefixes", ()))
+        if self.generator.needs_shared_softmax and not config.synthetic.shared_softmax:
+            raise ConfigError(f"generator/{config.generator.name} produces detached samples and class weights, so in "
+                              "a separate softmax they train nothing: set synthetic.shared_softmax: true")
         stray = [name for name, module in self.named_modules()
                  if not module.training and not (allowed and name.startswith(allowed))]
         if stray:
@@ -137,6 +140,10 @@ class CaarmaTask(LightningModule):
                 self.log("lambda_adv", float(lambda_adv), sync_dist=False)
         structure = self.structure(embedding, label)
         total = total + structure
+        auxiliary = self.generator.auxiliary_loss(embedding, label, self.loss.W)
+        if auxiliary is not None:
+            total = total + auxiliary
+            self.log("generator_loss", auxiliary, sync_dist=False)
         self.manual_backward(total)
         lr = self._lr(self.config.optim.lr, self.main_update_count, self.config.optim.warmup_steps)
         for group in opt_main.param_groups:

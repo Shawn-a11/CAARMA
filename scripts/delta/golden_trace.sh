@@ -58,7 +58,7 @@ python -c "import train_paper_aligned, caarma.train, caarma.components, caarma.c
   || { echo "PREFLIGHT_IMPORT_FAILED"; exit 3; }
 
 echo "== unit tests"
-python -m unittest -v tests.test_config_system tests.test_component_parity tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator tests.test_remaining_components tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt" || echo "UNIT_TESTS_FAILED"
+python -m unittest -v tests.test_config_system tests.test_component_parity tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator tests.test_remaining_components tests.test_identity_diffusion tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt" || echo "UNIT_TESTS_FAILED"
 
 if [ "${TESTS_ONLY:-0}" = "1" ]; then echo "TESTS_ONLY: golden trace skipped"; echo "DONE $(date -u +%FT%TZ)"; exit 0; fi
 echo "== golden trace fp32"

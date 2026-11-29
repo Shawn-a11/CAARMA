@@ -1,0 +1,4 @@
+# One change from joint_diffusion: the diffusion loss does not reach the encoder (REPA-E stop-gradient).
+base: joint_diffusion.yaml
+name: joint_diffusion_stopgrad
+generator: {params: {joint: false}}
