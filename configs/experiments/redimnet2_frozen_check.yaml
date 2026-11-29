@@ -1,0 +1,6 @@
+# Data/eval-path check, cheap: frozen encoder (only the classifier head trains), 1 epoch. Vox1-O EER should stay at
+# the pretrained model's level, since the encoder does not change.
+base: ../base/redimnet2_b6.yaml
+name: redimnet2_frozen_check
+encoder: {params: {mode: frozen}}
+optim: {epochs: 1}

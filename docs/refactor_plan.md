@@ -135,7 +135,14 @@ Also (29 Nov):
 - **`crp` generator**: the fresh-CRP of the 3.05 run, with its state machine (`tools/fresh_crp_state.py`) unchanged. It needed a per-batch generator lifecycle (`on_epoch_start`, `begin_batch` with the loader batch, one plan shared by D and G, `end_batch` commit, any picklable checkpoint state), now part of the generator interface. Config `crp`. Test `tests/test_crp_generator.py`, including the same samples as the old CRP loss on identical inputs.
 - **`tools/delta_launch.py`**: a list of configs → run_id / hash / GPUs / maximum SU. It refuses dirty commits, placeholder paths, and runs already finished or queued; `--stage` writes one job script per config into a code snapshot. Delta paths go in `scripts/delta/paths.env` (still TODO until the data location is agreed).
 
-Next: ReDimNet encoder (frozen / LoRA / full), PaCMAP structure loss, diffusion generator.
+Ported (29 Nov), not yet run on GPU:
+- **`encoder: redimnet2`**: the official ReDimNet2 code (`third_party/redimnet2_official`, PalabraAI/redimnet2 @ cdc8756, MIT) and the `b6-vox2-lm.pt` checkpoint, loaded exactly with a SHA-256 check. Modes `full`, `frozen` (eval mode, fixed BatchNorm statistics) and `lora` (`caarma/components/lora.py`: frozen base + LoRA on Linear and 1x1 conv layers, exactly the base model at step 0). Paired with `features: waveform`.
+- **`structure: pacmap`**: PaCMAP / ParamRepulsor pair loss on the batch embeddings, using the same terms as the v5 `repulsor_loss`. Neighbours are same-speaker utterances; `variant: pacmap` uses the three-phase PaCMAP weights by epoch; `variant: repulsor` uses the final ParamRepulsor weights with hard negatives. It has its own random generator.
+- **`generator: repulsor_diffusion`**: the v5 arm (ParamRepulsor placement + diffusion residuals, maths unchanged) through the fit hook. The diffusion network is kept out of the task's parameters.
+- Configs: `configs/base/redimnet2_b6.yaml` (provisional batch / lr / data, to settle with Massa), `redimnet2_frozen_check`, `redimnet2_lora`, `redimnet2_lora_pacmap`, `redimnet2_lora_pacmap_diffusion` (joint framework draft), `repulsor_diffusion`, `pacmap_3p11`.
+- Tests: `tests/test_remaining_components.py`.
+
+Open with Massa: identity-creating diffusion for CRP tables (2-D coordinates or 192-d?), the training data for the joint framework (Vox2), and the ReDimNet2 fine-tuning recipe.
 
 **Step 0 + 3 verified (29 Nov, Delta job 24747687, commit `a1ccb6e`):** the unified trainer reproduces the 3.11 trainer **bit for bit** in fp32 and 16-mixed. Every logged value at every one of 36 D+G steps (3 epochs, warm-up and LR decay included) and every final parameter is identical. All 41 unit tests pass, including the end-to-end smoke test on real WAV files. Getting there took four fixes, each with an incident record: working directory, missing `librosa`, HuBERT train mode, fp32 margin + generator call order.
 

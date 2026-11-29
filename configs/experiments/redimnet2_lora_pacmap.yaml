@@ -1,0 +1,4 @@
+# Joint framework, step 1: + structure loss (PaCMAP pairs on the batch embeddings).
+base: redimnet2_lora.yaml
+name: redimnet2_lora_pacmap
+structure: {name: pacmap, params: {variant: pacmap, weight: 1.0, phase_epochs: [3, 6]}}

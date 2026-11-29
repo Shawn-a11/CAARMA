@@ -1,0 +1,4 @@
+# v5 source arm on the 3.11 recipe: ParamRepulsor placement + diffusion utterances from epoch 16.
+base: ../base/caarma_3p11.yaml
+name: repulsor_diffusion
+generator: {name: repulsor_diffusion, params: {fit_epoch: 16}}

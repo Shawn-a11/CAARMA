@@ -1,0 +1,13 @@
+# ReDimNet2-B6 (official Vox2-LM checkpoint, 0.29% Vox1-O in the paper) on the CAARMA trainer.
+# PROVISIONAL values to settle with Massa: training data (Vox1 dev now; Vox2 dev for the joint framework), batch size
+# (B6 exceeded a V100-32 at 50 per GPU in August; 25 fitted), learning rate and warm-up for fine-tuning.
+base: caarma_3p11.yaml
+name: redimnet2_b6
+data: {batch_size: 25}
+features: {name: waveform}
+encoder:
+  name: redimnet2
+  params: {embedding_dim: 192, checkpoint_file: b6-vox2-lm.pt, mode: full}
+generator: {name: none}
+critic: {name: none}
+optim: {lr: 2.0e-4, warmup_steps: 500, decay_after_epoch: 8, epochs: 10}

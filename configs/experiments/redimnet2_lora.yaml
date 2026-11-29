@@ -1,0 +1,4 @@
+# Control for the joint framework: LoRA fine-tuning with no synthetic speakers and no structure loss.
+base: ../base/redimnet2_b6.yaml
+name: redimnet2_lora
+encoder: {params: {mode: lora, lora_rank: 8, lora_alpha: 16.0}}

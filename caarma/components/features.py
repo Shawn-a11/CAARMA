@@ -38,3 +38,21 @@ class Fbank(FeatureExtractor):
 
     def forward(self, waveform):
         return self.net(waveform)
+
+
+@dataclass(frozen=True)
+class WaveformParams:
+    pass
+
+
+@register("features", "waveform")
+class Waveform(FeatureExtractor):
+    """Passthrough: the encoder computes its own front end (ReDimNet2)."""
+
+    Params = WaveformParams
+
+    def __init__(self, params: WaveformParams, **_):
+        super().__init__()
+
+    def forward(self, waveform):
+        return waveform

@@ -74,7 +74,9 @@ class CaarmaTask(LightningModule):
         self.register_buffer("discriminator_update_count", torch.zeros((), dtype=torch.long))
         if self.critic.active and hasattr(self.critic, "ddp_ignore"):
             self._ddp_params_and_buffers_to_ignore = self.critic.ddp_ignore("critic")
-        stray = [name for name, module in self.named_modules() if not module.training]
+        allowed = tuple(f"encoder.{prefix}" for prefix in getattr(self.encoder, "eval_prefixes", ()))
+        stray = [name for name, module in self.named_modules()
+                 if not module.training and not (allowed and name.startswith(allowed))]
         if stray:
             raise RuntimeError(f"{len(stray)} module(s) built in eval mode (e.g. {stray[:3]}); training needs "
                                "train mode everywhere, as in the 3.11 trainer")
@@ -170,6 +172,8 @@ class CaarmaTask(LightningModule):
     def on_train_epoch_start(self):
         self._maybe_fit_generator()
         self.generator.on_epoch_start(self.current_epoch, self.loss.W)
+        if hasattr(self.structure, "set_epoch"):
+            self.structure.set_epoch(self.current_epoch)
 
     def _maybe_fit_generator(self):
         fit_epoch = self.generator.fit_epoch

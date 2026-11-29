@@ -1,0 +1,4 @@
+# Structure loss alone on the 3.11 recipe (MFA-Conformer, midpoint synthetic speakers, HuBERT critic).
+base: ../base/caarma_3p11.yaml
+name: pacmap_3p11
+structure: {name: pacmap, params: {variant: pacmap, weight: 1.0, phase_epochs: [10, 20]}}
