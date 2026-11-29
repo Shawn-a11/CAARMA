@@ -110,6 +110,10 @@ class CaarmaTask(LightningModule):
         self.toggle_optimizer(opt_main)
         embedding = self.encoder(self.features(waveform))
         opt_main.zero_grad()
+        # Same graph order as the 3.11 trainer: its real-loss call ran the generator first (those samples feed the
+        # critic), then the synthetic-loss call ran it again. Summing gradients in the same order keeps parity to the
+        # last bit (golden trace, job 24747178). Every generator returns the same samples for the same batch.
+        critic_view = self.generator.generate(embedding, label, self.loss.W)
         real_loss, acc = self.loss.real(embedding, label)
         total = real_loss
         synthetic = self.generator.generate(embedding, label, self.loss.W)
@@ -124,7 +128,7 @@ class CaarmaTask(LightningModule):
         if synthetic is not None:
             self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
             if self.critic.active:
-                g_loss = self.critic.g_loss(embedding, synthetic.embeddings)
+                g_loss = self.critic.g_loss(embedding, critic_view.embeddings)
                 lambda_adv = self.critic.adversarial_weight(self.current_epoch, real_loss, g_loss)
                 total = total + lambda_adv * g_loss
                 self.log("g_loss", g_loss, prog_bar=True, sync_dist=False)

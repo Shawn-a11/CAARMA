@@ -15,3 +15,15 @@
   - The trace comparison measures values below 1 on an absolute scale (accuracy is 0 in the first steps, which made the relative difference meaningless).
 - **Lesson:** a pretrained submodule's mode is part of the behaviour. Check the train/eval module count of old vs new before comparing numbers.
 - **Status:** not resolved until the golden trace passes.
+
+## Retry: job 24747178 (commit `a5f2ed3`, 3 min 35 s)
+
+- Modes now match (0 eval-mode modules on both sides); 41/41 tests pass.
+- **fp32: step 0 is bit-identical** (d_loss 1.38638, am_loss 12.29698, am_loss_syn 11.34015, g_loss 1.38563). The first difference is at step 1 G: am_loss 11.89527 vs 11.89494 (3e-5 relative). It grows over the next steps, because Adam's first updates normalise every gradient, so rounding-level differences are amplified.
+- **16-mixed: am_loss differs at step 0** (12.32874 vs 12.3268).
+- **Causes:**
+  1. `amsoftmax_mix_gan` builds the margin tensor in fp32 even under autocast; `_am_logits` used `zeros_like(cos)` (fp16).
+  2. The old G step runs the mixup twice: inside the real-loss call (those samples go to the critic) and inside the synthetic-loss call. The new one ran it once and shared it. That's mathematically identical, but the encoder gradient is accumulated in a different order.
+- **Repair:**
+  1. The margin is fp32.
+  2. The G step calls the generator once for the critic and once for the synthetic loss, in the old order. This is safe for every generator: midpoint is deterministic, distribution is seeded per batch, and CRP returns its cached plan.

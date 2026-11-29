@@ -32,7 +32,8 @@ def _am_logits(x: torch.Tensor, w: torch.Tensor, labels: torch.Tensor, margin: f
     x_norm = x / torch.norm(x, p=2, dim=1, keepdim=True).clamp(min=1e-12)
     w_norm = w / torch.norm(w, p=2, dim=0, keepdim=True).clamp(min=1e-12)
     cos = x_norm @ w_norm
-    delta = torch.zeros_like(cos).scatter_(1, labels.view(-1, 1), margin)
+    # The margin tensor is fp32 even under fp16 autocast, as in amsoftmax_mix_gan (cos - delta then runs in fp32).
+    delta = torch.zeros(cos.shape, device=cos.device, dtype=torch.float32).scatter_(1, labels.view(-1, 1), margin)
     return scale * (cos - delta)
 
 
