@@ -65,6 +65,11 @@ class SyntheticGenerator(nn.Module):
     training crop), gathers them from all ranks, calls ``fit`` on rank 0, broadcasts the returned tensors (keys
     sorted; ``empty_state`` gives the shapes on the other ranks) and calls ``load_state`` everywhere. The state is
     saved in checkpoints (``state_tensors``) and restored on resume.
+
+    Per-batch lifecycle (used by stateful generators such as ``crp``): ``on_epoch_start`` before an epoch,
+    ``begin_batch`` before the batch's first update (it receives the loader batch, e.g. file paths), ``generate``
+    once per update (D and G of the same batch may share one plan), ``end_batch`` after the batch with whether a
+    main (G) update ran. ``checkpoint_state`` / ``restore_checkpoint_state`` carry any picklable state.
     """
 
     fit_epoch: Optional[int] = None
@@ -73,8 +78,21 @@ class SyntheticGenerator(nn.Module):
                  class_weights: torch.Tensor) -> Optional[SyntheticBatch]:
         raise NotImplementedError  # pragma: no cover
 
-    def begin_batch(self, epoch: int, batch_idx: int, rank: int) -> None:
+    def on_epoch_start(self, epoch: int, class_weights: torch.Tensor) -> None:
+        """Called at the start of every training epoch (after any fit)."""
+
+    def begin_batch(self, epoch: int, batch_idx: int, rank: int, batch: Optional[dict] = None) -> None:
         """Seed per-batch randomness so every rank and every rerun draws the same samples."""
+
+    def end_batch(self, main_update: bool) -> Optional[dict]:
+        """Close the batch; return JSON-able stats to log, or None."""
+        return None
+
+    def checkpoint_state(self):
+        return self.state_tensors()
+
+    def restore_checkpoint_state(self, state, device) -> None:
+        self.load_state({k: v.to(device) for k, v in state.items()})
 
     def fit(self, units: torch.Tensor, labels: torch.Tensor, class_directions: torch.Tensor) -> Tuple[dict, dict]:
         """Rank 0 only: return (state tensors, JSON-able record)."""

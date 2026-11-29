@@ -77,7 +77,7 @@ class DistributionGenerator(SyntheticGenerator):
         self.fit_epoch = params.fit_epoch
         self.impl = ReparamSpeakerGenerator(noise=params.noise, seed=params.seed)
 
-    def begin_batch(self, epoch, batch_idx, rank):
+    def begin_batch(self, epoch, batch_idx, rank, batch=None):
         self.impl.seed_batch(epoch, batch_idx, rank)
 
     def generate(self, embeddings, labels, class_weights):

@@ -131,7 +131,11 @@ Ported next (29 Nov), each a config switch:
 - Configs: `distribution_gaussian`, `distribution_residual`, `shared_softmax_midpoint` (known-bad control), `shared_softmax_distribution`.
 - Tests (GPU): `test_new_slots.py`, `test_reparam_speaker_generator.py` (ported), `test_trainer_smoke.py` (real WAV files end to end: decoding with workers, generator fit, shared softmax, EER, checkpoint reload).
 
-Next: CRP registry as a generator, Delta launcher keyed by config hash, then ReDimNet / PaCMAP / diffusion.
+Also (29 Nov):
+- **`crp` generator**: the fresh-CRP of the 3.05 run, with its state machine (`tools/fresh_crp_state.py`) unchanged. It needed a per-batch generator lifecycle (`on_epoch_start`, `begin_batch` with the loader batch, one plan shared by D and G, `end_batch` commit, any picklable checkpoint state), now part of the generator interface. Config `crp`. Test `tests/test_crp_generator.py`, including the same samples as the old CRP loss on identical inputs.
+- **`tools/delta_launch.py`**: a list of configs → run_id / hash / GPUs / maximum SU. It refuses dirty commits, placeholder paths, and runs already finished or queued; `--stage` writes one job script per config into a code snapshot. Delta paths go in `scripts/delta/paths.env` (still TODO until the data location is agreed).
+
+Next: ReDimNet encoder (frozen / LoRA / full), PaCMAP structure loss, diffusion generator.
 
 ## 9. Compute
 

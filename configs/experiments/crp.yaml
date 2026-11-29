@@ -1,0 +1,7 @@
+# Fresh-CRP persistent synthetic classes on the 3.11 recipe (as in the 3.23 run): each pair keeps its own W_syn
+# column; both parents use fresh recordings at every visit.
+base: ../base/caarma_3p11.yaml
+name: crp
+generator:
+  name: crp
+  params: {alpha: 1.0, topk: 4, max_factor: 4, source_policy: fresh_both, fresh_start_epoch: 1}

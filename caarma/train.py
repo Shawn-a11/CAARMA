@@ -145,16 +145,25 @@ class CaarmaTask(LightningModule):
         optimizers = self.optimizers()
         opt_main, opt_d = (optimizers if isinstance(optimizers, (list, tuple)) else (optimizers, None))
         waveform, label = batch["waveform"], batch["mapped_id"]
-        self.generator.begin_batch(self.current_epoch, batch_idx, self.global_rank)
+        self.generator.begin_batch(self.current_epoch, batch_idx, self.global_rank, batch)
         updates = self.critic.updates(self.current_epoch, batch_idx) if self.critic.active else ("g",)
         result = None
         for update in updates:
             result = self._d_step(opt_d, waveform, label) if update == "d" else \
                 self._g_step(opt_main, waveform, label)
+        stats = self.generator.end_batch(main_update="g" in updates)
+        if stats is not None and self.run_dir is not None and self.trainer.is_global_zero:
+            with (Path(self.run_dir) / "generator_trace.jsonl").open("a") as handle:
+                handle.write(json.dumps({"epoch": self.current_epoch, "step": self.global_step, **stats},
+                                        default=float) + "\n")
         return result
 
     # ------------------------------------------------------------------ generator fitting (fit_epoch)
     def on_train_epoch_start(self):
+        self._maybe_fit_generator()
+        self.generator.on_epoch_start(self.current_epoch, self.loss.W)
+
+    def _maybe_fit_generator(self):
         fit_epoch = self.generator.fit_epoch
         if fit_epoch is None:
             return
@@ -224,12 +233,12 @@ class CaarmaTask(LightningModule):
             print("GENERATOR_STATS " + json.dumps({"epoch": self.current_epoch, **summary}), flush=True)
 
     def on_save_checkpoint(self, checkpoint):
-        checkpoint["caarma"] = {"run_hash": run_hash(self.config), "generator_state": self.generator.state_tensors()}
+        checkpoint["caarma"] = {"run_hash": run_hash(self.config), "generator_state": self.generator.checkpoint_state()}
 
     def on_load_checkpoint(self, checkpoint):
         state = (checkpoint.get("caarma") or {}).get("generator_state")
         if state is not None:
-            self.generator.load_state({k: v.to(self.device) for k, v in state.items()})
+            self.generator.restore_checkpoint_state(state, self.device)
 
     def configure_optimizers(self):
         o = self.config.optim
