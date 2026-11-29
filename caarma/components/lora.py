@@ -16,8 +16,9 @@ class LoRALinear(nn.Module):
     def __init__(self, base: nn.Linear, rank: int, alpha: float):
         super().__init__()
         self.base, self.scale = base, alpha / rank
-        self.A = nn.Parameter(torch.empty(rank, base.in_features))
-        self.B = nn.Parameter(torch.zeros(base.out_features, rank))
+        like = {"device": base.weight.device, "dtype": base.weight.dtype}     # adapters live next to their layer
+        self.A = nn.Parameter(torch.empty(rank, base.in_features, **like))
+        self.B = nn.Parameter(torch.zeros(base.out_features, rank, **like))
         nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))
 
     def forward(self, x):
@@ -31,8 +32,9 @@ class LoRAPointwise(nn.Module):
         super().__init__()
         self.base, self.scale = base, alpha / rank
         conv = nn.Conv1d if isinstance(base, nn.Conv1d) else nn.Conv2d
-        self.A = conv(base.in_channels, rank, 1, bias=False)
-        self.B = conv(rank, base.out_channels, 1, bias=False)
+        like = {"device": base.weight.device, "dtype": base.weight.dtype}
+        self.A = conv(base.in_channels, rank, 1, bias=False, **like)
+        self.B = conv(rank, base.out_channels, 1, bias=False, **like)
         nn.init.kaiming_uniform_(self.A.weight, a=math.sqrt(5))
         nn.init.zeros_(self.B.weight)
         self.stride = base.stride

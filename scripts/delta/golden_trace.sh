@@ -60,6 +60,7 @@ python -c "import train_paper_aligned, caarma.train, caarma.components, caarma.c
 echo "== unit tests"
 python -m unittest -v tests.test_config_system tests.test_component_parity tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator tests.test_remaining_components tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt" || echo "UNIT_TESTS_FAILED"
 
+if [ "${TESTS_ONLY:-0}" = "1" ]; then echo "TESTS_ONLY: golden trace skipped"; echo "DONE $(date -u +%FT%TZ)"; exit 0; fi
 echo "== golden trace fp32"
 python tools/golden_trace.py --out "$OUT" --precision 32-true --cache "$HF_HOME" 2>&1 | tee "$OUT/trace_fp32.log" || echo "TRACE_FP32_FAILED"
 echo "== golden trace 16-mixed"

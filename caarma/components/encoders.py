@@ -122,7 +122,9 @@ class ReDimNet2(SpeakerEncoder):
             if result.missing_keys or result.unexpected_keys:
                 raise RuntimeError(f"ReDimNet2 checkpoint did not load exactly: {result}")
         else:
-            config = dict(params.config or {})
+            # The upstream default causal=False is rejected by its own constructor ('full' | 'only_1d' | 'none');
+            # released checkpoints carry causal='none' in their model_config.
+            config = {"causal": "none", **dict(params.config or {})}
             self.net = ReDimNet2Wrap(**config)
         self.embedding_dim = int(config.get("embed_dim", 192))
         if self.embedding_dim != params.embedding_dim:
