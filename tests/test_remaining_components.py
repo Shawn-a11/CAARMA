@@ -69,6 +69,10 @@ class ReDimNet2Test(unittest.TestCase):
                 build("encoder", "redimnet2", {}, model_cache_dir=tmp)
 
 
+def pacmap(num_speakers=8, **params):
+    return build("structure", "pacmap", params, num_speakers=num_speakers, embedding_dim=192).to(DEVICE)
+
+
 class PaCMAPTest(unittest.TestCase):
     def batch(self, spread):
         torch.manual_seed(0)
@@ -78,34 +82,107 @@ class PaCMAPTest(unittest.TestCase):
         return x.to(DEVICE).requires_grad_(), labels.to(DEVICE)
 
     def test_tight_speakers_cost_less_and_gradients_flow(self):
-        loss = build("structure", "pacmap", {"variant": "pacmap", "phase_epochs": [0, 0]})   # final phase
-        tight_x, labels = self.batch(0.05)
-        loose_x, _ = self.batch(0.8)
-        tight, loose = loss(tight_x, labels), loss(loose_x, labels)
-        self.assertLess(float(tight), float(loose))
-        tight.backward()
-        self.assertTrue(torch.isfinite(tight_x.grad).all() and tight_x.grad.abs().sum() > 0)
+        for source in ("bank", "batch"):
+            tight_x, labels = self.batch(0.05)
+            loose_x, _ = self.batch(0.8)
+            tight = pacmap(variant="pacmap", phase_epochs=[0, 0], neighbour_source=source)(tight_x, labels)
+            loose = pacmap(variant="pacmap", phase_epochs=[0, 0], neighbour_source=source)(loose_x, labels)
+            self.assertLess(float(tight), float(loose), source)
+            tight.backward()
+            self.assertTrue(torch.isfinite(tight_x.grad).all() and tight_x.grad.abs().sum() > 0)
 
     def test_schedule_and_repulsor_weights(self):
-        loss = build("structure", "pacmap", {"variant": "pacmap", "phase_epochs": [10, 20]})
+        loss = pacmap(variant="pacmap", phase_epochs=[10, 20])
         loss.set_epoch(0)
         self.assertEqual(loss.weights()[0][2], 1000.0)
         loss.set_epoch(15)
         self.assertEqual(loss.weights()[0], (3.0, 1.0, 3.0))
         loss.set_epoch(25)
         self.assertEqual(loss.weights()[0], (1.0, 1.0, 0.0))
-        rep = build("structure", "pacmap", {"variant": "repulsor"})
+        rep = pacmap(variant="repulsor")
         self.assertEqual(rep.weights()[0], (1.0, 8.0, -12.0))
         x, labels = self.batch(0.3)
         self.assertTrue(torch.isfinite(rep(x, labels)))
 
     def test_reproducible_and_does_not_touch_global_rng(self):
         x, labels = self.batch(0.3)
-        a = build("structure", "pacmap", {"seed": 3})
-        b = build("structure", "pacmap", {"seed": 3})
+        a, b = pacmap(seed=3), pacmap(seed=3)
         state = torch.get_rng_state()
         torch.testing.assert_close(a(x, labels), b(x, labels))
         self.assertTrue(torch.equal(state, torch.get_rng_state()))
+
+    def test_invalid_source_is_rejected(self):
+        from caarma.registry import ConfigError
+        with self.assertRaises(ConfigError):
+            pacmap(neighbour_source="map")
+        with self.assertRaises(ConfigError):
+            pacmap(bank_per_speaker=0)
+
+
+class PaCMAPRandomBatchTest(unittest.TestCase):
+    """Regression for the 29 Nov finding: random batches of 50 from 1,211 speakers. The earlier tests used four
+    utterances per speaker per batch, which hid that same-speaker neighbours are then almost absent."""
+
+    N, B = 1211, 50
+
+    def stream(self, steps, spread=0.05, seed=0):
+        g = torch.Generator().manual_seed(seed)
+        centres = F.normalize(torch.randn(self.N, 192, generator=g), dim=1)
+        for _ in range(steps):
+            labels = torch.randint(self.N, (self.B,), generator=g)
+            x = centres[labels] + spread * torch.randn(self.B, 192, generator=g)
+            yield x.to(DEVICE), labels.to(DEVICE)
+
+    def coverage(self, loss, steps):
+        shares = []
+        for x, labels in self.stream(steps):
+            loss(x, labels)
+            shares.append(loss.stats()["anchors_with_neighbour"])
+        return sum(shares[-20:]) / 20
+
+    def test_batch_only_has_almost_no_neighbours_and_the_bank_fixes_it(self):
+        self.assertLess(self.coverage(pacmap(self.N, neighbour_source="batch"), 40), 0.15)
+        self.assertGreater(self.coverage(pacmap(self.N, neighbour_source="bank"), 300), 0.95)
+
+    def test_with_the_bank_tight_speakers_cost_less_on_random_batches(self):
+        loss = pacmap(self.N, variant="pacmap", phase_epochs=[0, 0])  # final phase: neighbours + further pairs
+        stream = self.stream(301)
+        for _ in range(300):                                          # earlier batches fill the bank
+            loss(*next(stream))
+        loss.eval()                                                   # evaluation calls do not change the bank
+        pointer = loss.pointer.clone()
+        x, labels = next(stream)                                      # same speakers' centres, a new random batch
+        loose = F.normalize(x, dim=1) + 0.8 * torch.randn(x.shape, device=DEVICE,
+                                                          generator=torch.Generator(device=DEVICE).manual_seed(9))
+        tight_x = x.clone().requires_grad_()
+        tight, loose_value = loss(tight_x, labels), float(loss(loose, labels))
+        self.assertGreater(loss.stats()["anchors_with_neighbour"], 0.95)
+        self.assertLess(float(tight) + 0.03, loose_value)
+        tight.backward()
+        self.assertTrue(torch.isfinite(tight_x.grad).all() and tight_x.grad.abs().sum() > 0)
+        self.assertFalse(loss.bank.requires_grad)
+        self.assertTrue(torch.equal(pointer, loss.pointer))
+
+    def test_store_keeps_each_speakers_latest_rows(self):
+        loss = pacmap(3, bank_per_speaker=2)
+        rows = F.normalize(torch.randn(5, 192, generator=torch.Generator().manual_seed(2)), dim=1).to(DEVICE)
+        loss(rows[:4], torch.tensor([0, 0, 0, 1], device=DEVICE))
+        self.assertEqual(loss.filled.tolist(), [2, 1, 0])
+        stored = {tuple(r.tolist()) for r in loss.bank[0]}
+        self.assertEqual(stored, {tuple(rows[1].tolist()), tuple(rows[2].tolist())})
+        torch.testing.assert_close(loss.bank[1, 0], rows[3])
+        loss(rows[4:5], torch.tensor([0], device=DEVICE))                # replaces speaker 0's oldest (rows[1])
+        stored = {tuple(r.tolist()) for r in loss.bank[0]}
+        self.assertEqual(stored, {tuple(rows[2].tolist()), tuple(rows[4].tolist())})
+
+    def test_bank_is_saved_and_restored(self):
+        loss = pacmap(self.N)
+        for x, labels in self.stream(5):
+            loss(x, labels)
+        fresh = pacmap(self.N)
+        fresh.load_state_dict(loss.state_dict())
+        for key in ("bank", "filled", "pointer"):
+            self.assertTrue(torch.equal(getattr(fresh, key), getattr(loss, key)), key)
 
 
 class RepulsorDiffusionTest(unittest.TestCase):

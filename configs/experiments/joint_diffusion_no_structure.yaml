@@ -1,0 +1,4 @@
+# One change from joint_diffusion: no structure loss, to measure what the PaCMAP branch adds.
+base: joint_diffusion.yaml
+name: joint_diffusion_no_structure
+structure: {name: none}

@@ -149,7 +149,9 @@ Added (29 Nov), not yet run on GPU: **`generator: identity_diffusion`**, our rea
 - Its samples are detached, so the trainer refuses to build it without the shared softmax.
 - Configs: `joint_control`, `joint_diffusion`, `joint_diffusion_stopgrad`, `joint_diffusion_distribution`, `joint_gaussian_identity`. Test: `tests/test_identity_diffusion.py`, plus a trainer smoke test.
 
-**Known problem, `structure: pacmap`:** neighbours are same-speaker pairs, and a random batch of 50 from 1,211 speakers holds about one, so the loss mostly repels. It needs batches with several utterances per speaker, or nearest-neighbour pairs, before any run.
+**Fixed (30 Nov), `structure: pacmap`:** neighbours were same-speaker pairs in the batch, and a random batch of 50 from 1,211 speakers holds about one, so the loss almost only repelled (the earlier tests used four utterances per speaker and missed it). Now `neighbour_source: bank` (default) adds each speaker's 4 most recent embeddings as detached neighbour candidates (only the anchor moves; gathered from every rank; saved in checkpoints). The batch-only behaviour stays available as `neighbour_source: batch`. Regression: `PaCMAPRandomBatchTest` (random batches of 50 from 1,211 speakers: about 4% of anchors have a neighbour from the batch alone, over 95% with the bank).
+- The joint-framework base (`configs/base/joint_diffusion.yaml`) now includes the structure loss, as on the board (section B); `joint_diffusion_no_structure` measures what it adds. Main run: `joint_diffusion` (joint training, Massa's choice on 30 Nov); `joint_diffusion_stopgrad` stays as the ablation.
+- The trainer logs a structure loss's `stats()` (here `structure_anchors_with_neighbour`). This touches the trainer, so the golden trace is repeated.
 
 Open with Massa: does the diffusion generate map coordinates or embeddings (`identity_diffusion` assumes embeddings), the training data for the joint framework (Vox2), and the ReDimNet2 fine-tuning recipe.
 

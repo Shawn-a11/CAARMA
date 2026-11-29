@@ -1,5 +1,5 @@
-# Our reading of Massa's formulation: diffusion creates the identities and their recordings; its loss also trains
-# the encoder (joint: true).
+# Main run, our reading of Massa's formulation (board section B): diffusion creates the identities and their
+# recordings, and every loss (speaker, diffusion, structure) also trains the encoder (joint: true).
 base: ../base/joint_diffusion.yaml
 name: joint_diffusion
 generator: {name: identity_diffusion, params: {identity: diffusion, recordings: diffusion, joint: true, start_epoch: 16}}

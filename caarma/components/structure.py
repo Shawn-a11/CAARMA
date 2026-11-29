@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Tuple
 
 import torch
+import torch.distributed as dist
 
 from caarma.components.base import StructureLoss
 from caarma.registry import register
@@ -33,7 +34,11 @@ class PaCMAPParams:
                                    #   (mid-near pairs are hard negatives with a negative weight)
     weight: float = 1.0            # multiplier of the whole structure loss in the total loss
     scale: float = 1.0             # embeddings are unit-normalised, then scaled, before d2 = |y_i - y_j|^2 + 1
-    neighbours: int = 3            # NB pairs per anchor: nearest same-speaker utterances in the batch
+    neighbour_source: str = "bank" # bank: same-speaker utterances in the batch AND in a store of recent embeddings
+                                   #   per speaker | batch: the batch only (a random batch of 50 from 1,211 speakers
+                                   #   holds about one same-speaker pair, so the loss then almost only repels)
+    bank_per_speaker: int = 4      # recent embeddings kept per speaker (detached, unit, gathered from every rank)
+    neighbours: int = 3            # NB pairs per anchor: nearest same-speaker utterances among the candidates
     mid_near: int = 2              # MN pairs per anchor (pacmap: 2nd nearest of 6 random others; repulsor: nearest
                                    #   other-speaker utterances = hard negatives)
     further: int = 6               # FP pairs per anchor: random other-speaker utterances
@@ -44,29 +49,68 @@ class PaCMAPParams:
         from caarma.registry import ConfigError
         if self.variant not in ("pacmap", "repulsor"):
             raise ConfigError("structure/pacmap: variant must be pacmap or repulsor")
+        if self.neighbour_source not in ("bank", "batch"):
+            raise ConfigError("structure/pacmap: neighbour_source must be bank or batch")
         if self.weight < 0 or self.scale <= 0 or min(self.neighbours, self.mid_near, self.further) < 0:
             raise ConfigError("structure/pacmap: weight >= 0, scale > 0, pair counts >= 0")
+        if self.neighbour_source == "bank" and self.bank_per_speaker < 1:
+            raise ConfigError("structure/pacmap: bank_per_speaker >= 1 with neighbour_source: bank")
         if len(self.phase_epochs) != 2 or not 0 <= self.phase_epochs[0] <= self.phase_epochs[1]:
             raise ConfigError("structure/pacmap: phase_epochs = [p1, p2] with 0 <= p1 <= p2")
+
+
+def _gather_rows(*tensors):
+    """All ranks' rows (batch sizes may differ: the last batch is not dropped), in rank order; no gradient."""
+    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() == 1:
+        return tensors
+    device = tensors[0].device
+    size = torch.tensor([len(tensors[0])], device=device)
+    sizes = [torch.zeros_like(size) for _ in range(dist.get_world_size())]
+    dist.all_gather(sizes, size)
+    sizes = [int(s) for s in sizes]
+    out = []
+    for t in tensors:
+        padded = t.new_zeros((max(sizes),) + tuple(t.shape[1:]))
+        padded[: len(t)] = t
+        parts = [torch.empty_like(padded) for _ in sizes]
+        dist.all_gather(parts, padded.contiguous())
+        out.append(torch.cat([part[:n] for part, n in zip(parts, sizes)]))
+    return tuple(out)
 
 
 @register("structure", "pacmap")
 class PaCMAPStructure(StructureLoss):
     """PaCMAP / ParamRepulsor pair loss on the batch embeddings (terms as in criterion/repulsor_diffusion_generator.py
     repulsor_loss): w_NB * d2/(c_NB + d2) + w_FP * c_FP/(c_FP + d2) + w_MN * d2/(c_MN + d2), averaged per pair type.
-    Neighbours are same-speaker utterances (the labels are known); all random draws use the component's own
+
+    Neighbours (NB) are same-speaker utterances (the labels are known). With ``neighbour_source: bank`` the candidates
+    are the other same-speaker utterances in the batch plus the speaker's ``bank_per_speaker`` most recent embeddings
+    from earlier batches. Bank entries are detached (only the anchor moves, as with CRP's memory bank) and a little
+    stale, since the encoder has moved since they were stored. After each training call the batch, gathered from every
+    rank so all ranks hold the same bank, replaces each speaker's oldest entries. The bank is a buffer, so it is saved
+    in checkpoints. Further (FP) and mid-near (MN) pairs come from the batch. All random draws use the component's own
     generator, so the run's other random streams are untouched."""
 
     Params = PaCMAPParams
 
-    def __init__(self, params: PaCMAPParams, **_):
+    def __init__(self, params: PaCMAPParams, num_speakers: int = 0, embedding_dim: int = 192, **_):
         super().__init__()
         self.p = params
         self.epoch = 0
         self.calls = 0
+        self._stats = None
+        if params.neighbour_source == "bank":
+            if num_speakers < 2:
+                raise ValueError("structure/pacmap with a bank needs num_speakers")
+            self.register_buffer("bank", torch.zeros(num_speakers, params.bank_per_speaker, int(embedding_dim)))
+            self.register_buffer("filled", torch.zeros(num_speakers, dtype=torch.long))
+            self.register_buffer("pointer", torch.zeros(num_speakers, dtype=torch.long))
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = int(epoch)
+
+    def stats(self):
+        return self._stats
 
     def weights(self):
         p = self.p
@@ -80,11 +124,31 @@ class PaCMAPStructure(StructureLoss):
             return (3.0, 1.0, 3.0), (10.0, 1.0, 10000.0)
         return (1.0, 1.0, 0.0), (10.0, 1.0, 10000.0)
 
+    @torch.no_grad()
+    def _store(self, units, labels):
+        """Each speaker's newest rows replace its oldest entries (ring buffer); same result on every rank."""
+        units, labels = _gather_rows(units.detach(), labels.detach())
+        k = self.p.bank_per_speaker
+        same = labels[:, None] == labels[None, :]
+        order = torch.arange(len(labels), device=labels.device)
+        earlier = (same & (order[:, None] > order[None, :])).sum(1)     # occurrences of this speaker before the row
+        keep = earlier >= same.sum(1) - k                                # only a speaker's last k rows of this batch
+        slot = (self.pointer[labels] + earlier) % k                      # distinct slots for the kept rows
+        self.bank[labels[keep], slot[keep]] = units[keep].to(self.bank.dtype)
+        self.pointer.index_add_(0, labels, torch.ones_like(labels))
+        self.filled.copy_(self.pointer.clamp(max=k))
+
     def forward(self, embeddings, labels):
         p = self.p
         if p.weight == 0:
             return embeddings.new_zeros(())
-        y = p.scale * torch.nn.functional.normalize(embeddings.float(), dim=1)
+        with torch.autocast(device_type=embeddings.device.type, enabled=False):
+            return self._loss(embeddings, labels)
+
+    def _loss(self, embeddings, labels):
+        p = self.p
+        units = torch.nn.functional.normalize(embeddings.float(), dim=1)
+        y = p.scale * units
         n = y.shape[0]
         d2 = torch.cdist(y, y).pow(2) + 1.0
         same = labels[:, None] == labels[None, :]
@@ -103,17 +167,25 @@ class PaCMAPStructure(StructureLoss):
             ok = torch.gather(mask, 1, idx)
             return idx, ok
 
-        def mean_term(idx_ok, fn):
+        def mean_term(idx_ok, fn, table=d2):
             if idx_ok is None:
                 return None
             idx, ok = idx_ok
             if not ok.any():
                 return None
-            values = fn(torch.gather(d2, 1, idx))
+            values = fn(torch.gather(table, 1, idx))
             return values[ok].mean()
 
+        # neighbour candidates: same-speaker utterances in the batch, then (bank) the speaker's stored embeddings
+        nb_table, nb_mask = d2, positive
+        if p.neighbour_source == "bank":
+            stored = p.scale * self.bank[labels]                                   # (n, K, D), no gradient
+            bank_d2 = (y[:, None] - stored).pow(2).sum(-1) + 1.0
+            valid = torch.arange(p.bank_per_speaker, device=y.device)[None] < self.filled[labels][:, None]
+            nb_table, nb_mask = torch.cat([d2, bank_d2], 1), torch.cat([positive, valid], 1)
+        nb_pairs = pick(nb_mask, p.neighbours, nb_table)
+        nb = mean_term(nb_pairs, lambda a: a / (c_nb + a), nb_table)
         rand = torch.rand(n, n, generator=g, device=y.device)
-        nb = mean_term(pick(positive, p.neighbours, d2), lambda a: a / (c_nb + a))
         fp = mean_term(pick(negative, p.further, rand), lambda f: c_fp / (c_fp + f))
         if p.variant == "repulsor":
             mn_pairs = pick(negative, p.mid_near, d2)                     # hard negatives
@@ -125,13 +197,17 @@ class PaCMAPStructure(StructureLoss):
                 if idx.shape[1] >= 2:
                     groups = idx.shape[1] // 6 * 6
                     idx, ok = idx[:, :groups].view(n, -1, 6), ok[:, :groups].view(n, -1, 6)
-                    dist = torch.gather(d2, 1, idx.view(n, -1)).view_as(idx.float())
-                    dist = torch.where(ok, dist, torch.full_like(dist, float("inf")))
-                    second = dist.argsort(-1)[..., 1:2]
+                    dist_ = torch.gather(d2, 1, idx.view(n, -1)).view_as(idx.float())
+                    dist_ = torch.where(ok, dist_, torch.full_like(dist_, float("inf")))
+                    second = dist_.argsort(-1)[..., 1:2]
                     mn_pairs = (idx.gather(-1, second).squeeze(-1), ok.gather(-1, second).squeeze(-1))
         mn = mean_term(mn_pairs, lambda m: m / (c_mn + m))
         total = y.new_zeros(())
         for w, term in ((w_nb, nb), (w_fp, fp), (w_mn, mn)):
             if term is not None and w != 0:
                 total = total + w * term
+        with_neighbour = 0.0 if nb_pairs is None else float(nb_pairs[1].any(1).float().mean())
+        self._stats = {"anchors_with_neighbour": with_neighbour}
+        if p.neighbour_source == "bank" and self.training:
+            self._store(units, labels)
         return p.weight * total

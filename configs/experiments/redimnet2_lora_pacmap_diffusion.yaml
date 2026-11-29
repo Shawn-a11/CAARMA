@@ -1,6 +1,5 @@
 # Joint framework draft (24 Nov meeting): ReDimNet2 + structure loss + a jointly trained diffusion whose new speakers
-# are extra classes in the same softmax. PROVISIONAL (see configs/base/redimnet2_b6.yaml); structure/pacmap still
-# needs batches with several utterances per speaker, or nearest-neighbour pairs, before this can be run.
+# are extra classes in the same softmax. PROVISIONAL (see configs/base/redimnet2_b6.yaml).
 base: redimnet2_lora_pacmap.yaml
 name: redimnet2_lora_pacmap_diffusion
 generator:

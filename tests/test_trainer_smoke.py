@@ -92,7 +92,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
             torch.testing.assert_close(fresh.generator.state_tensors()[key], value)
 
     def test_joint_identity_diffusion(self):
-        """The diffusion loss trains with the encoder and new speakers enter the shared softmax, in the real trainer."""
+        """The joint framework of the board (section B) in the real trainer: the diffusion loss trains with the encoder,
+        new speakers enter the shared softmax, and the PaCMAP structure loss takes neighbours from its bank."""
         import torch.nn.functional as F
         from pytorch_lightning import Trainer
         from caarma.config import load_config
@@ -105,7 +106,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         new = ("generator: {name: identity_diffusion, params: {start_epoch: 1, refresh_every: 1, bank_size: 8, "
                "classes_per_batch: 4, steps: 8, hidden: 64}}")
         path = self.root / "joint.yaml"
-        path.write_text(text.replace(old, new))
+        structure = "structure: {name: pacmap, params: {variant: pacmap, phase_epochs: [1, 2], bank_per_speaker: 2}}\n"
+        path.write_text(text.replace(old, new) + structure)
         config = load_config(path, validate_components=True)
         task = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str))
         identities = F.normalize(torch.randn(8, 192, generator=torch.Generator().manual_seed(0)), dim=1)
@@ -116,7 +118,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
                           enable_progress_bar=False)
         trainer.fit(task, datamodule=task.data_component.datamodule(config.data))
         metrics = trainer.callback_metrics
-        for name in ("generator_loss", "am_loss_syn", "total_loss"):
+        for name in ("generator_loss", "am_loss_syn", "total_loss", "structure_loss",
+                     "structure_anchors_with_neighbour"):
             self.assertIn(name, metrics)
             self.assertTrue(np.isfinite(float(metrics[name])), name)
         after = task.generator.state_dict()
@@ -124,6 +127,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
             self.assertTrue(any(name.startswith(part) and not torch.equal(before[name], after[name].cpu())
                                 for name in before), f"{part} did not train")
 
+        self.assertGreater(float(metrics["structure_loss"]), 0.0)
+        self.assertEqual(int(task.structure.filled.min()), 2)                 # every speaker's bank is full
         path.write_text(text.replace(old, new).replace("shared_softmax: true", "shared_softmax: false"))
         with self.assertRaisesRegex(ConfigError, "shared_softmax"):
             CaarmaTask(load_config(path), 6)

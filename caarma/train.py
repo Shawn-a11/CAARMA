@@ -140,6 +140,8 @@ class CaarmaTask(LightningModule):
                 self.log("lambda_adv", float(lambda_adv), sync_dist=False)
         structure = self.structure(embedding, label)
         total = total + structure
+        for key, value in (self.structure.stats() or {}).items():
+            self.log(f"structure_{key}", float(value), sync_dist=False)
         auxiliary = self.generator.auxiliary_loss(embedding, label, self.loss.W)
         if auxiliary is not None:
             total = total + auxiliary

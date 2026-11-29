@@ -141,3 +141,7 @@ class RealismCritic(nn.Module):
 class StructureLoss(nn.Module):
     def forward(self, embeddings: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError  # pragma: no cover
+
+    def stats(self) -> Optional[dict]:
+        """Numbers about the last call to log (e.g. the share of anchors that had a neighbour); None = nothing."""
+        return None
