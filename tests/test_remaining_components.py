@@ -40,7 +40,11 @@ class ReDimNet2Test(unittest.TestCase):
         wave = torch.randn(2, 32000, device=DEVICE)
         full = self.make("full")
         self.assertEqual(tuple(full(wave).shape), (2, 192))
-        self.assertTrue(all(p.requires_grad for p in full.parameters()))
+        # full = the official trainable set (upstream keeps single-feature aggregation weights fixed on purpose)
+        from redimnet2.redimnet2 import ReDimNet2Wrap
+        official = {n for n, p in ReDimNet2Wrap(causal="none").named_parameters() if p.requires_grad}
+        self.assertEqual({n for n, p in full.net.named_parameters() if p.requires_grad}, official)
+        self.assertTrue(official)
 
         frozen = self.make("frozen")
         frozen.train()
