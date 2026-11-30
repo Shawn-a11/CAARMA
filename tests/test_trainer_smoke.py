@@ -72,7 +72,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         self.assertEqual(report[".wav"]["checked"], 2)
         self.assertEqual(report["speakers"], 6)
 
-        ckpt = ModelCheckpoint(monitor="cosine_eer", mode="min", save_top_k=1, dirpath=str(self.root / "ckpt"))
+        ckpt = ModelCheckpoint(monitor="cosine_eer", mode="min", save_top_k=1, save_last=True,
+                               dirpath=str(self.root / "ckpt"))
         trainer = Trainer(accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, logger=False,
                           num_sanity_val_steps=0, precision="16-mixed", callbacks=[ckpt], enable_progress_bar=False)
         trainer.fit(task, datamodule=task.data_component.datamodule(config.data))
@@ -83,7 +84,10 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         self.assertIn("cosine_eer", trainer.callback_metrics)
         self.assertTrue(np.isfinite(float(trainer.callback_metrics["cosine_eer"])))
 
-        state = torch.load(ckpt.best_model_path, map_location="cpu", weights_only=False)
+        # The last checkpoint (after the epoch-1 fit). The best one depends on an EER over 8 trials, which can tie
+        # with epoch 0, saved before the fit (incident 2026-11-30, job 24783530).
+        self.assertTrue(ckpt.best_model_path)
+        state = torch.load(ckpt.last_model_path, map_location="cpu", weights_only=False)
         saved = state["caarma"]["generator_state"]
         self.assertEqual(set(saved), {"A", "B", "offsets", "gain"})
         fresh = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str)).cuda()
