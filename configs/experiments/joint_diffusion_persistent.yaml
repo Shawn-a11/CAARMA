@@ -1,0 +1,5 @@
+# One change from joint_diffusion: the identities drawn at epoch 16 stay for the whole run (a fixed registry)
+# instead of being redrawn every 5 epochs.
+base: joint_diffusion.yaml
+name: joint_diffusion_persistent
+generator: {params: {refresh_every: 0}}

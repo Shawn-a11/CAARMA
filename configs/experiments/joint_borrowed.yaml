@@ -1,0 +1,5 @@
+# One change from joint_diffusion_weight01: recordings borrow real variation. The encoder is trained through the
+# borrowed recordings; the diffusion loss covers identities only and reaches W, not the encoder.
+base: joint_diffusion_weight01.yaml
+name: joint_borrowed
+generator: {params: {recordings: residual}}

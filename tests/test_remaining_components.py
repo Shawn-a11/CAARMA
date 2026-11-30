@@ -60,6 +60,17 @@ class ReDimNet2Test(unittest.TestCase):
         bns = [m for m in lora.net.modules() if isinstance(m, (nn.BatchNorm1d, nn.BatchNorm2d))]
         self.assertTrue(all(not m.training for m in bns))
 
+    def test_output_head_starts_as_the_base_model_and_is_all_that_trains(self):
+        encoder = build("encoder", "redimnet2", {"pretrained": False, "mode": "frozen", "output_head": True}).to(DEVICE)
+        encoder.train()
+        wave = torch.randn(2, 32000, device=DEVICE)
+        out = encoder(wave)
+        torch.testing.assert_close(out, encoder.net(wave))
+        self.assertEqual({n for n, p in encoder.named_parameters() if p.requires_grad}, {"head.weight", "head.bias"})
+        self.assertTrue(encoder.head.training and not encoder.net.training)
+        out.pow(2).sum().backward()
+        self.assertGreater(float(encoder.head.weight.grad.abs().sum()), 0.0)
+
     def test_checkpoint_hash_is_enforced(self):
         import tempfile
         from pathlib import Path
@@ -174,6 +185,17 @@ class PaCMAPMapTest(unittest.TestCase):
         self.assertLess(after, 0.6 * before, (before, after))
         self.assertLess(after, 0.35, (before, after))
 
+    def test_display_only_trains_the_head_but_not_the_encoder(self):
+        from caarma.registry import ConfigError
+        loss = pacmap(20, train_encoder=False)
+        x, labels = self.speakers()
+        x.requires_grad_()
+        loss(x, labels).backward()
+        self.assertTrue(x.grad is None or float(x.grad.abs().sum()) == 0.0)
+        self.assertTrue(all(float(p.grad.abs().sum()) > 0 for p in loss.head.parameters()))
+        with self.assertRaises(ConfigError):
+            pacmap(20, space="embedding", train_encoder=False)
+
     def test_bank_neighbours_work_in_map_space(self):
         loss = pacmap(20, bank_per_speaker=2)
         x, labels = self.speakers()
@@ -256,6 +278,50 @@ class PaCMAPRandomBatchTest(unittest.TestCase):
         for key, value in loss.state_dict().items():                      # bank, its counters and the map head
             self.assertTrue(torch.equal(fresh.state_dict()[key], value), key)
         self.assertTrue(any(key.startswith("head.") for key in loss.state_dict()))
+
+
+class ReDimNetSpaceCriticTest(unittest.TestCase):
+    def make(self, **params):
+        return build("critic", "redimnet_space", {"teacher": {"pretrained": False}, "hidden": 32, **params},
+                     embedding_dim=192).to(DEVICE)
+
+    def test_critic_update_trains_the_bridge_and_discriminator_only(self):
+        critic = self.make()
+        critic.train()
+        self.assertFalse(critic.teacher.net.training or any(p.requires_grad for p in critic.teacher.parameters()))
+        real = torch.randn(4, 192, device=DEVICE, requires_grad=True)
+        fake = torch.randn(6, 192, device=DEVICE, requires_grad=True)
+        with self.assertRaisesRegex(RuntimeError, "begin_batch"):
+            critic.d_loss(real, fake)
+        critic.begin_batch(torch.randn(4, 32000, device=DEVICE))
+        loss = critic.d_loss(real, fake)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(real.grad is None and fake.grad is None)
+        for part in (critic.bridge, critic.net):
+            self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all() for p in part.parameters()))
+        self.assertGreater(float(critic.bridge.weight.grad.abs().sum()), 0.0)
+        optimised = {id(p) for group in critic.optimizer(0.0).param_groups for p in group["params"]}
+        self.assertFalse(optimised & {id(p) for p in critic.teacher.parameters()})
+        self.assertEqual(set(critic.stats()), {"bridge_cosine", "real_correct", "fake_correct"})
+
+    def test_discriminator_loss_does_not_move_the_bridge(self):
+        critic = self.make(bridge_weight=1e-12)                           # leaves only the discriminator's BCE
+        critic.begin_batch(torch.randn(4, 32000, device=DEVICE))
+        critic.d_loss(torch.randn(4, 192, device=DEVICE), torch.randn(4, 192, device=DEVICE)).backward()
+        self.assertLess(float(critic.bridge.weight.grad.abs().max()), 1e-9)
+
+    def test_main_update_reaches_the_synthetic_embeddings(self):
+        critic = self.make()
+        fake = torch.randn(4, 192, device=DEVICE, requires_grad=True)
+        critic.g_loss(torch.randn(4, 192, device=DEVICE), fake).backward()
+        self.assertGreater(float(fake.grad.abs().sum()), 0.0)
+
+    def test_the_teacher_cannot_be_unfrozen(self):
+        from caarma.registry import ConfigError
+        for teacher in ({"mode": "full"}, {"output_head": True}):
+            with self.assertRaises(ConfigError):
+                build("critic", "redimnet_space", {"teacher": teacher})
 
 
 class RepulsorDiffusionTest(unittest.TestCase):

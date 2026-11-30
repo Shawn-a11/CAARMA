@@ -14,4 +14,4 @@
 - 48/49 tests pass; both failures above are fixed.
 - **Remaining failure:** `ReDimNet2Test.test_forward_and_modes` asserted that `mode: full` makes every parameter trainable. Upstream deliberately keeps single-feature aggregation weights fixed (`requires_grad=False`), so the test assumption was wrong, not the encoder.
 - **Repair (`809bf11`):** the test compares the trainable set with the official model's own trainable set.
-- **Status: open until the next GPU run passes this test** (included in the check of the commit after `5e36800`).
+- **Status: resolved** by job 24764336 (commit `d3cb66c`): the repaired test passes.

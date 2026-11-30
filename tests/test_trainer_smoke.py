@@ -60,11 +60,12 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         cls.tmp.cleanup()
 
     def test_full_path(self):
-        from pytorch_lightning import Trainer
+        from pytorch_lightning import Trainer, seed_everything
         from pytorch_lightning.callbacks import ModelCheckpoint
         from caarma.config import load_config
         from caarma.train import CaarmaTask
 
+        seed_everything(42, workers=True)
         config = load_config(self.root / "exp.yaml", validate_components=True)
         task = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str), run_dir=self.root / "runs")
         (self.root / "runs").mkdir(exist_ok=True)
@@ -139,6 +140,66 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         path.write_text(text.replace(old, new).replace("shared_softmax: true", "shared_softmax: false"))
         with self.assertRaisesRegex(ConfigError, "shared_softmax"):
             CaarmaTask(load_config(path), 6)
+
+    def short_fit(self, name, text):
+        from pytorch_lightning import Trainer, seed_everything
+        from caarma.config import load_config
+        from caarma.train import CaarmaTask
+
+        seed_everything(42, workers=True)
+        path = self.root / f"{name}.yaml"
+        path.write_text(text)
+        config = load_config(path, validate_components=True)
+        task = CaarmaTask(config, 6, trials=np.loadtxt(config.data.trial_path, str))
+        before = {key: value.clone() for key, value in task.state_dict().items()}
+        identities = torch.nn.functional.normalize(
+            torch.randn(8, 192, generator=torch.Generator().manual_seed(0)), dim=1)
+        if hasattr(task.generator, "_draw"):      # six speakers are too few for the acceptance rule
+            task.generator._draw = lambda real, epoch: identities.to(real.device)
+        trainer = Trainer(accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, limit_val_batches=0,
+                          logger=False, enable_checkpointing=False, num_sanity_val_steps=0, precision="16-mixed",
+                          enable_progress_bar=False)
+        trainer.fit(task, datamodule=task.data_component.datamodule(config.data))
+        after = {key: value.cpu() for key, value in task.state_dict().items()}
+        moved = lambda prefix: any(key.startswith(prefix) and not torch.equal(before[key], after[key])
+                                   for key in before)
+        return task, trainer.callback_metrics, moved
+
+    def swap(self, text, old, new):
+        self.assertIn(old, text)
+        return text.replace(old, new)
+
+    def test_coordinate_identities_borrowed_recordings_and_display_map(self):
+        """Three open readings together: the real fit hook, borrowed recordings, and the coordinate diffusion."""
+        text = self.swap((self.root / "exp.yaml").read_text(),
+                         "generator: {name: distribution, params: {noise: residual, fit_epoch: 1, seed: 3}}",
+                         "generator: {name: identity_diffusion, params: {identity: coordinate, recordings: residual, "
+                         "denoise_recordings: true, start_epoch: 1, bank_size: 8, classes_per_batch: 4, steps: 8, "
+                         "hidden: 64}}")
+        text = self.swap(text, "shared_start_epoch: 1}", "shared_start_epoch: 1, weight: 0.1}")
+        text += "structure: {name: pacmap, params: {train_encoder: false, phase_epochs: [1, 2], bank_per_speaker: 2}}\n"
+        task, metrics, moved = self.short_fit("arms", text)
+        for name in ("generator_loss", "am_loss_syn", "total_loss", "structure_loss"):
+            self.assertTrue(np.isfinite(float(metrics[name])), name)
+        for prefix in ("encoder.", "structure.head.", "generator.coordinate_net.", "generator.identity_net.",
+                       "generator.utterance_net."):
+            self.assertTrue(moved(prefix), f"{prefix} did not train")
+        self.assertIsNotNone(task.generator.state_tensors())               # fitted on the run's own embeddings
+
+    def test_redimnet_space_critic(self):
+        """The paired D and G updates with a frozen (here randomly initialised) ReDimNet2 teacher."""
+        text = self.swap((self.root / "exp.yaml").read_text(),
+                         "generator: {name: distribution, params: {noise: residual, fit_epoch: 1, seed: 3}}",
+                         "generator: {name: midpoint}")
+        text = self.swap(text, "critic: {name: none}",
+                         "critic: {name: redimnet_space, params: {teacher: {pretrained: false}, hidden: 32}}")
+        text = self.swap(text, "shared_softmax: true, shared_start_epoch: 1", "shared_softmax: false")
+        task, metrics, moved = self.short_fit("critic", text)
+        for name in ("d_loss", "g_loss", "critic_bridge_cosine", "critic_real_correct", "critic_fake_correct"):
+            self.assertTrue(np.isfinite(float(metrics[name])), name)
+        self.assertTrue(moved("critic.bridge.") and moved("critic.net.") and moved("encoder."))
+        self.assertFalse(moved("critic.teacher."), "the frozen teacher changed")
+        self.assertFalse(task.critic.teacher.net.training)
 
 
 if __name__ == "__main__":

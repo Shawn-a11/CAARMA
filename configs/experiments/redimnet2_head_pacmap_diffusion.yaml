@@ -1,0 +1,5 @@
+# From redimnet2_lora_pacmap_diffusion: frozen ReDimNet2 + trainable output head. Control: redimnet2_head. All losses
+# reach the head, not ReDimNet2.
+base: redimnet2_lora_pacmap_diffusion.yaml
+name: redimnet2_head_pacmap_diffusion
+encoder: {params: {mode: frozen, output_head: true}}

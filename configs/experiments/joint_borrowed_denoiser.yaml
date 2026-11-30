@@ -1,0 +1,5 @@
+# One change from joint_borrowed: the utterance denoiser is still trained, as a loss only, so the diffusion loss
+# reaches the encoder again (the other reading of joint training).
+base: joint_borrowed.yaml
+name: joint_borrowed_denoiser
+generator: {params: {denoise_recordings: true}}

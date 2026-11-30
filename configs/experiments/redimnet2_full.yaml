@@ -1,0 +1,4 @@
+# Control. One change from redimnet2_lora: all of ReDimNet2 is fine-tuned.
+base: redimnet2_lora.yaml
+name: redimnet2_full
+encoder: {params: {mode: full}}

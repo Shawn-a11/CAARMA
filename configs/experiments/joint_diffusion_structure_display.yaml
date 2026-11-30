@@ -1,0 +1,5 @@
+# One change from joint_diffusion: PaCMAP only displays. The map head trains on detached embeddings, so the encoder
+# gets no PaCMAP gradient, as in joint_diffusion_no_structure, but the run also gives a map: run this one first.
+base: joint_diffusion.yaml
+name: joint_diffusion_structure_display
+structure: {params: {train_encoder: false}}

@@ -1,0 +1,5 @@
+# Control: ReDimNet2 stays frozen and a linear output head (identity at step 0, kept at inference) is trained.
+# Without a head a frozen encoder cannot change its EER (see redimnet2_frozen_check).
+base: redimnet2_lora.yaml
+name: redimnet2_head
+encoder: {params: {mode: frozen, output_head: true}}

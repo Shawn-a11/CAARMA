@@ -1,0 +1,5 @@
+# R3. One change from r2_borrowed: identities from the 192-d diffusion (trained without reaching the encoder).
+# Only worth running if the diffusion beats the Gaussian offline.
+base: r2_borrowed.yaml
+name: r3_diffusion_identity
+generator: {params: {identity: diffusion}}

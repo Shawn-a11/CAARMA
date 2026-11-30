@@ -77,6 +77,10 @@ class SyntheticGenerator(nn.Module):
     # trainer refuses to build the task without synthetic.shared_softmax.
     needs_shared_softmax: bool = False
 
+    def connect(self, structure: "StructureLoss") -> None:
+        """Called once after every component is built, for generators that use the structure loss's map. Do not
+        register the structure as a submodule (keep it in a tuple): the task already owns it."""
+
     def auxiliary_loss(self, embeddings: torch.Tensor, labels: torch.Tensor,
                        class_weights: torch.Tensor) -> Optional[torch.Tensor]:
         """A loss trained together with the encoder (e.g. a diffusion loss), already weighted; None = nothing."""
@@ -123,6 +127,15 @@ class RealismCritic(nn.Module):
     """Judges whether synthetic embeddings look real. Owns its optimiser settings and update schedule."""
 
     active: bool = True
+    # Submodules that stay in eval mode while the task trains (e.g. a frozen teacher); checked by the trainer.
+    eval_prefixes: Tuple[str, ...] = ()
+
+    def begin_batch(self, waveform: torch.Tensor) -> None:
+        """Called once per training batch before any update, for critics that also need the real audio."""
+
+    def stats(self) -> Optional[dict]:
+        """Numbers about the last critic update to log; None = nothing."""
+        return None
 
     def updates(self, epoch: int, batch_idx: int) -> Tuple[str, ...]:
         """Which updates to run this batch: any of 'd' (critic) and 'g' (encoder + losses)."""

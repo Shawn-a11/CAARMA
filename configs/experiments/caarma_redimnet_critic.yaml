@@ -1,0 +1,8 @@
+# One change from caarma_3p11: the discriminator judges in a frozen ReDimNet2-B6 space instead of using HuBERT.
+# The ReDimNet2 teacher was trained on VoxCeleb2, so state that external data next to any result.
+base: ../base/caarma_3p11.yaml
+name: caarma_redimnet_critic
+critic:
+  name: redimnet_space
+  params: {hidden: 512, bridge_weight: 1.0, lr: 2.0e-4, schedule: paired, reduction: sum, lambda_mode: dynamic,
+           lambda_init: 0.25, lambda_floor: 1.0e-4, lambda_cap: 0.01}

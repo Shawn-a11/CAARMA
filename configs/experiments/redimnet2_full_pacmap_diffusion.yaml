@@ -1,0 +1,4 @@
+# One change from redimnet2_lora_pacmap_diffusion: full fine-tuning. Control: redimnet2_full.
+base: redimnet2_lora_pacmap_diffusion.yaml
+name: redimnet2_full_pacmap_diffusion
+encoder: {params: {mode: full}}

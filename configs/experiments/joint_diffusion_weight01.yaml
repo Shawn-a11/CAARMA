@@ -1,0 +1,4 @@
+# One change from joint_diffusion: synthetic-loss weight 0.1 instead of 1/N. Parent of joint_borrowed.
+base: joint_diffusion.yaml
+name: joint_diffusion_weight01
+synthetic: {weight: 0.1}

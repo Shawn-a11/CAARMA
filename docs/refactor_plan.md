@@ -158,6 +158,15 @@ Open with Massa: does the diffusion generate map coordinates or embeddings (`ide
 
 **Step 0 + 3 verified (29 Nov, Delta job 24747687, commit `a1ccb6e`):** the unified trainer reproduces the 3.11 trainer **bit for bit** in fp32 and 16-mixed. Every logged value at every one of 36 D+G steps (3 epochs, warm-up and LR decay included) and every final parameter is identical. All 41 unit tests pass, including the end-to-end smoke test on real WAV files. Getting there took four fixes, each with an incident record: working directory, missing `librosa`, HuBERT train mode, fp32 margin + generator call order.
 
+**Open readings as arms (30 Nov), not yet run on GPU** (list: `docs/experiment_arms.md`):
+- `generator: identity_diffusion` gains `identity: coordinate` (a map-coordinate diffusion, then a 192-d identity for the coordinate; checked by `coordinate_error`), `recordings: residual` (borrowed real variation with the encoder's gradient; `borrow_gradient: false` keeps the samples but cuts the gradient), and `denoise_recordings` (the utterance denoiser as a loss only).
+- `structure: pacmap` gains `train_encoder: false`, which turns the map into a display only.
+- `critic: redimnet_space`, ReDimNet in place of HuBERT: a frozen ReDimNet2 teacher, a bridge fitted on real pairs, and a small discriminator in that space.
+- `encoder: redimnet2` gains `output_head`, a linear head initialised to the identity.
+- Trainer hooks, inactive on the baseline path: `generator.connect(structure)`, `critic.begin_batch(waveform)`, `critic.stats()`, and critic `eval_prefixes`. The trainer changed, so the golden trace is repeated.
+- Configs: `r1_gaussian`, `r2_borrowed`, `r2_borrowed_detached`, `r2_borrowed_weight_1n`, `r3_diffusion_identity`, `joint_diffusion_coordinate`, `joint_diffusion_structure_display`, `joint_diffusion_persistent`, `joint_diffusion_weight01`, `joint_borrowed`, `joint_borrowed_denoiser`, `caarma_redimnet_critic`, `redimnet2_full`, `redimnet2_head`, `redimnet2_full_pacmap_diffusion`, `redimnet2_head_pacmap_diffusion`.
+- Tests: `tests/test_experiment_arms.py` (each arm changes only what it declares, hashes are unique; torch-free) plus GPU tests for every switch and two trainer smoke tests.
+
 ## 9. Compute
 
 - **PSC Bridges-2:** offline for migration until about 14 Dec.

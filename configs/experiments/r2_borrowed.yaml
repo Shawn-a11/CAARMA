@@ -1,0 +1,4 @@
+# R2, our idea. One change from r1_gaussian: recordings borrow real variation, and their loss trains the encoder.
+base: r1_gaussian.yaml
+name: r2_borrowed
+generator: {params: {recordings: residual}}

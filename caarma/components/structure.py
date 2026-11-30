@@ -39,6 +39,8 @@ class PaCMAPParams:
                                    #   embedding: the loss is computed on the scaled unit embeddings themselves
     map_dim: int = 2               # map coordinates (2: plot real and synthetic speakers directly)
     map_hidden: int = 256          # head: unit embedding -> Linear(D, h) -> ReLU -> Linear(h, h) -> ReLU -> Linear(h, map_dim)
+    train_encoder: bool = True     # space map. True: the loss also trains the encoder | False: display only (the head
+                                   #   trains on detached embeddings, so the map shows the space without shaping it)
     scale: float = 1.0             # space embedding: unit embeddings are scaled before d2 = |y_i - y_j|^2 + 1
     neighbour_source: str = "bank" # bank: same-speaker utterances in the batch AND in a store of recent embeddings
                                    #   per speaker | batch: the batch only (a random batch of 50 from 1,211 speakers
@@ -59,6 +61,8 @@ class PaCMAPParams:
             raise ConfigError("structure/pacmap: space must be map or embedding")
         if self.space == "map" and min(self.map_dim, self.map_hidden) < 1:
             raise ConfigError("structure/pacmap: map_dim and map_hidden >= 1")
+        if not self.train_encoder and self.space != "map":
+            raise ConfigError("structure/pacmap: train_encoder: false needs space: map (nothing else would train)")
         if self.neighbour_source not in ("bank", "batch"):
             raise ConfigError("structure/pacmap: neighbour_source must be bank or batch")
         if self.weight < 0 or self.scale <= 0 or min(self.neighbours, self.mid_near, self.further) < 0:
@@ -104,7 +108,8 @@ class PaCMAPStructure(StructureLoss):
     PaCMAP's mid-near rule, ParamRepulsor's hard negatives), and the loss is computed on map coordinates
     head(unit(embedding)), as parametric PaCMAP does. The gradient reaches the head and the encoder; the 192-d space
     the speaker loss and the diffusion use is shaped only through that gradient. ``coordinates`` gives the map for
-    plotting real and synthetic speakers. ``space: embedding`` computes the loss on the embeddings themselves.
+    plotting real and synthetic speakers. With ``train_encoder: false`` only the head trains: the map is then a
+    display, not a training signal. ``space: embedding`` computes the loss on the embeddings themselves.
 
     All random draws use the component's own generator, and the head is initialised with the CPU stream restored
     afterwards, so the run's other random streams are untouched."""
@@ -181,7 +186,7 @@ class PaCMAPStructure(StructureLoss):
         p = self.p
         units = torch.nn.functional.normalize(embeddings.float(), dim=1)
         layout = self.head if p.space == "map" else (lambda u: p.scale * u)
-        y = layout(units)                                       # where the loss is computed
+        y = layout(units if p.train_encoder else units.detach())  # where the loss is computed
         n = y.shape[0]
         d2 = torch.cdist(y, y).pow(2) + 1.0                     # loss distances
         hi = torch.cdist(units, units).pow(2)                   # pair choice, always in the embedding space

@@ -66,6 +66,7 @@ class CaarmaTask(LightningModule):
         self.generator = build("generator", config.generator.name, config.generator.params, **ctx)
         self.critic = build("critic", config.critic.name, config.critic.params, **ctx)
         self.structure = build("structure", config.structure.name, config.structure.params, **ctx)
+        self.generator.connect(self.structure)
         w = config.synthetic.weight
         self.synthetic_weight = 1.0 / self.num_speakers if w == "inverse_num_speakers" else float(w)
         self.automatic_optimization = False
@@ -74,7 +75,8 @@ class CaarmaTask(LightningModule):
         self.register_buffer("discriminator_update_count", torch.zeros((), dtype=torch.long))
         if self.critic.active and hasattr(self.critic, "ddp_ignore"):
             self._ddp_params_and_buffers_to_ignore = self.critic.ddp_ignore("critic")
-        allowed = tuple(f"encoder.{prefix}" for prefix in getattr(self.encoder, "eval_prefixes", ()))
+        allowed = tuple(f"encoder.{prefix}" for prefix in getattr(self.encoder, "eval_prefixes", ())) + \
+            tuple(f"critic.{prefix}" for prefix in self.critic.eval_prefixes)
         if self.generator.needs_shared_softmax and not config.synthetic.shared_softmax:
             raise ConfigError(f"generator/{config.generator.name} produces detached samples and class weights, so in "
                               "a separate softmax they train nothing: set synthetic.shared_softmax: true")
@@ -109,6 +111,8 @@ class CaarmaTask(LightningModule):
         self.untoggle_optimizer(opt_d)
         self.log("d_loss", d_loss, prog_bar=True, sync_dist=False)
         self.log("discriminator_learning_rate", lr, sync_dist=False)
+        for key, value in (self.critic.stats() or {}).items():
+            self.log(f"critic_{key}", float(value), sync_dist=False)
         return d_loss
 
     def _g_step(self, opt_main, waveform, label):
@@ -165,6 +169,7 @@ class CaarmaTask(LightningModule):
         opt_main, opt_d = (optimizers if isinstance(optimizers, (list, tuple)) else (optimizers, None))
         waveform, label = batch["waveform"], batch["mapped_id"]
         self.generator.begin_batch(self.current_epoch, batch_idx, self.global_rank, batch)
+        self.critic.begin_batch(waveform)
         updates = self.critic.updates(self.current_epoch, batch_idx) if self.critic.active else ("g",)
         result = None
         for update in updates:

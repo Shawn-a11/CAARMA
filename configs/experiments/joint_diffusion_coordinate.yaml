@@ -1,0 +1,5 @@
+# One change from joint_diffusion: the diffusion generates 2-D map coordinates, and a second diffusion turns each
+# coordinate into a 192-d identity. Read coordinate_error against coordinate_error_shuffled in GENERATOR_STATS first.
+base: joint_diffusion.yaml
+name: joint_diffusion_coordinate
+generator: {params: {identity: coordinate}}

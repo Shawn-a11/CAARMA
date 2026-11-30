@@ -73,6 +73,9 @@ class ReDimNet2Params:
                                                 #   BatchNorm stats) | lora: frozen base + LoRA adapters
     lora_rank: int = 8
     lora_alpha: float = 16.0
+    output_head: bool = False                   # trainable linear layer on the embedding, initialised to the identity
+                                                #   (step 0 = the base model). Kept at inference. With mode: frozen
+                                                #   it is the only part of the encoder that can learn.
 
     def check(self) -> None:
         if self.mode not in ("full", "frozen", "lora"):
@@ -136,6 +139,12 @@ class ReDimNet2(SpeakerEncoder):
         elif params.mode == "lora":
             from caarma.components.lora import add_lora
             self.lora_layers = add_lora(self.net, params.lora_rank, params.lora_alpha)
+        self.head = None
+        if params.output_head:
+            with torch.random.fork_rng(devices=[]):
+                self.head = torch.nn.Linear(self.embedding_dim, self.embedding_dim)
+            torch.nn.init.eye_(self.head.weight)
+            torch.nn.init.zeros_(self.head.bias)
         self.train()
 
     # Modules allowed to stay in eval mode while the task trains (checked by the trainer).
@@ -161,4 +170,5 @@ class ReDimNet2(SpeakerEncoder):
     def forward(self, waveform):
         if waveform.ndim == 3 and waveform.size(1) == 1:
             waveform = waveform.squeeze(1)
-        return self.net(waveform)
+        embedding = self.net(waveform)
+        return embedding if self.head is None else self.head(embedding)

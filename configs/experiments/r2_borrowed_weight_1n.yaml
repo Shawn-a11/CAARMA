@@ -1,0 +1,4 @@
+# One change from r2_borrowed: CAARMA's synthetic-loss weight 1/N, to measure what the larger weight does.
+base: r2_borrowed.yaml
+name: r2_borrowed_weight_1n
+synthetic: {weight: inverse_num_speakers}

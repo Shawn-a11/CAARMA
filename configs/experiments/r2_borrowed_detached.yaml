@@ -1,0 +1,5 @@
+# One change from r2_borrowed: the same borrowed samples without the gradient. r2 - this = the gradient path;
+# this - r1 = more realistic samples alone.
+base: r2_borrowed.yaml
+name: r2_borrowed_detached
+generator: {params: {borrow_gradient: false}}

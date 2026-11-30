@@ -1,0 +1,14 @@
+# Shared setting of the R1-R3 comparison (docs/experiment_arms.md, group A): the 3.11 recipe without critic and
+# PaCMAP, where new speakers join the real softmax from epoch 16. R0 (no synthetic speakers) is the existing
+# experiments/no_synthetic.yaml. Nothing differs from R0 before epoch 16 except the denoisers of R3, whose loss is
+# detached from the encoder and W.
+# PROVISIONAL: synthetic.weight 0.1. It scales only the synthetic-recording loss; at CAARMA's 1/1211 the recordings
+# have almost no effect, and 0.5 overflowed fp16 in an earlier setup. Fix it once, before R1, after a short
+# stability check that does not look at EER, and keep it the same in R1-R3.
+base: caarma_3p11.yaml
+name: new_speakers
+critic: {name: none}
+generator:
+  name: identity_diffusion
+  params: {identity: gaussian, recordings: distribution, joint: false, start_epoch: 16}
+synthetic: {weight: 0.1, shared_softmax: true, shared_start_epoch: 16}

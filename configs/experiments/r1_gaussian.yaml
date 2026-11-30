@@ -1,0 +1,4 @@
+# R1: Gaussian identities, recordings from the fitted speaker distribution (fixed offset + Gaussian variation).
+# Compare with R0 (no_synthetic): do new speakers help?
+base: ../base/new_speakers.yaml
+name: r1_gaussian
