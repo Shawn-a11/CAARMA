@@ -7,4 +7,4 @@
 - **Failed:** `PaCMAPRandomBatchTest.test_store_keeps_each_speakers_latest_rows`. The right rows were stored, but the store keeps unit-normalised rows and the test compared them with the (already unit) inputs as exact Python tuples; they differ by one float step (e.g. 0.07645095139 vs 0.07645094394).
 - **Repair:** the test compares stored rows with the expected ones to 1e-6, in any slot order. Code unchanged.
 - **Lesson:** never compare GPU floats that went through an operation (even a no-op normalisation) with exact equality.
-- **Status: open** until a GPU run passes the repaired test.
+- **Status: resolved** by job 24783530 (commit `5b6ed44`): the repaired test passes.
