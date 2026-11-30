@@ -1,0 +1,4 @@
+# One change from joint_diffusion: the PaCMAP loss is computed on the 192-d embeddings instead of the 2-D map.
+base: joint_diffusion.yaml
+name: joint_diffusion_structure_embedding
+structure: {params: {space: embedding}}

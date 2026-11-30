@@ -1,13 +1,15 @@
 # Shared setting of the joint-framework comparison on the 3.11 recipe (board section B): encoder + AM-Softmax, one
-# softmax for real and synthetic speakers from epoch 16, the PaCMAP structure loss on the 192-d embeddings (neighbours
-# from a store of each speaker's recent embeddings, so random batches have them), and no GAN critic (the diffusion
-# replaces it). Every loss trains the encoder (Massa's joint training). PROVISIONAL until Massa confirms the
-# formulation, in particular whether the structure loss acts on map coordinates or on the embeddings.
+# softmax for real and synthetic speakers from epoch 16, and the PaCMAP structure loss: pairs chosen in the 192-d
+# embedding space (neighbours from a store of each speaker's recent embeddings, so random batches have them), loss on
+# 2-D map coordinates from a small head that trains with the encoder and is dropped at inference (the map shows how
+# real and synthetic speakers separate). The diffusion works in 192-d. No GAN critic (the diffusion replaces it).
+# Every loss trains the encoder (Massa's joint training). PROVISIONAL until Massa confirms the formulation.
 base: caarma_3p11.yaml
 name: joint_control
 critic: {name: none}
 generator: {name: none}
 structure:
   name: pacmap
-  params: {variant: pacmap, weight: 1.0, neighbour_source: bank, bank_per_speaker: 4, phase_epochs: [10, 20]}
+  params: {variant: pacmap, weight: 1.0, space: map, map_dim: 2, map_hidden: 256, neighbour_source: bank,
+           bank_per_speaker: 4, phase_epochs: [10, 20]}
 synthetic: {shared_softmax: true, shared_start_epoch: 16}

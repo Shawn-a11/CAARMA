@@ -113,6 +113,7 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         identities = F.normalize(torch.randn(8, 192, generator=torch.Generator().manual_seed(0)), dim=1)
         task.generator._draw = lambda real, epoch: identities.to(real.device)
         before = {name: value.clone() for name, value in task.generator.state_dict().items()}
+        head_before = [value.clone() for value in task.structure.head.parameters()]
         trainer = Trainer(accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, limit_val_batches=0,
                           logger=False, enable_checkpointing=False, num_sanity_val_steps=0, precision="16-mixed",
                           enable_progress_bar=False)
@@ -128,6 +129,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
                                 for name in before), f"{part} did not train")
 
         self.assertGreater(float(metrics["structure_loss"]), 0.0)
+        self.assertTrue(any(not torch.equal(a, b.detach().cpu()) for a, b in
+                            zip([v.cpu() for v in head_before], task.structure.head.parameters())), "map head did not train")
         self.assertEqual(int(task.structure.filled.min()), 2)                 # every speaker's bank is full
         path.write_text(text.replace(old, new).replace("shared_softmax: true", "shared_softmax: false"))
         with self.assertRaisesRegex(ConfigError, "shared_softmax"):

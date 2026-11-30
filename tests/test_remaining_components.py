@@ -85,8 +85,8 @@ class PaCMAPTest(unittest.TestCase):
         for source in ("bank", "batch"):
             tight_x, labels = self.batch(0.05)
             loose_x, _ = self.batch(0.8)
-            tight = pacmap(variant="pacmap", phase_epochs=[0, 0], neighbour_source=source)(tight_x, labels)
-            loose = pacmap(variant="pacmap", phase_epochs=[0, 0], neighbour_source=source)(loose_x, labels)
+            args = dict(variant="pacmap", phase_epochs=[0, 0], neighbour_source=source, space="embedding")
+            tight, loose = pacmap(**args)(tight_x, labels), pacmap(**args)(loose_x, labels)
             self.assertLess(float(tight), float(loose), source)
             tight.backward()
             self.assertTrue(torch.isfinite(tight_x.grad).all() and tight_x.grad.abs().sum() > 0)
@@ -106,9 +106,16 @@ class PaCMAPTest(unittest.TestCase):
 
     def test_reproducible_and_does_not_touch_global_rng(self):
         x, labels = self.batch(0.3)
-        a, b = pacmap(seed=3), pacmap(seed=3)
+        for space in ("embedding", "map"):
+            torch.manual_seed(5)
+            a = pacmap(seed=3, space=space)
+            torch.manual_seed(5)
+            b = pacmap(seed=3, space=space)                            # same initial head from the same stream
+            state = torch.get_rng_state()
+            torch.testing.assert_close(a(x, labels), b(x, labels))
+            self.assertTrue(torch.equal(state, torch.get_rng_state()))
         state = torch.get_rng_state()
-        torch.testing.assert_close(a(x, labels), b(x, labels))
+        pacmap(space="map")                                            # building the head leaves the stream alone
         self.assertTrue(torch.equal(state, torch.get_rng_state()))
 
     def test_invalid_source_is_rejected(self):
@@ -117,6 +124,64 @@ class PaCMAPTest(unittest.TestCase):
             pacmap(neighbour_source="map")
         with self.assertRaises(ConfigError):
             pacmap(bank_per_speaker=0)
+        with self.assertRaises(ConfigError):
+            pacmap(space="pca")
+        with self.assertRaises(ConfigError):
+            pacmap(map_dim=0)
+
+
+class PaCMAPMapTest(unittest.TestCase):
+    """space: map, pairs chosen in 192-d, loss on 2-D coordinates from a head trained with the encoder."""
+
+    def speakers(self, count=20, per=3, spread=0.05, seed=0):
+        g = torch.Generator().manual_seed(seed)
+        centres = F.normalize(torch.randn(count, 192, generator=g), dim=1)
+        labels = torch.arange(count).repeat_interleave(per)
+        return (centres[labels] + spread * torch.randn(count * per, 192, generator=g)).to(DEVICE), labels.to(DEVICE)
+
+    @staticmethod
+    def separation(points, labels):
+        """Mean same-speaker distance / mean different-speaker distance (lower = better separated)."""
+        d = torch.cdist(points, points)
+        same = labels[:, None] == labels[None, :]
+        eye = torch.eye(len(labels), dtype=torch.bool, device=points.device)
+        return float(d[same & ~eye].mean() / d[~same].mean())
+
+    def test_coordinates_and_gradients(self):
+        loss = pacmap(20)
+        x, labels = self.speakers()
+        x.requires_grad_()
+        self.assertEqual(tuple(loss.coordinates(x).shape), (60, 2))
+        value = loss(x, labels)
+        value.backward()
+        self.assertTrue(torch.isfinite(value))
+        self.assertTrue(torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0)          # reaches the encoder
+        self.assertTrue(all(p.grad is not None and p.grad.abs().sum() > 0 for p in loss.head.parameters()))
+        with self.assertRaises(RuntimeError):
+            pacmap(20, space="embedding").coordinates(x)
+
+    def test_training_the_head_separates_speakers_in_2d(self):
+        torch.manual_seed(0)
+        loss = pacmap(20, variant="pacmap", phase_epochs=[0, 0], neighbour_source="batch")
+        x, labels = self.speakers()
+        before = self.separation(loss.coordinates(x).detach(), labels)
+        optimiser = torch.optim.Adam(loss.head.parameters(), lr=1e-2)
+        for _ in range(300):
+            optimiser.zero_grad()
+            loss(x, labels).backward()
+            optimiser.step()
+        after = self.separation(loss.coordinates(x).detach(), labels)
+        self.assertLess(after, 0.6 * before, (before, after))
+        self.assertLess(after, 0.35, (before, after))
+
+    def test_bank_neighbours_work_in_map_space(self):
+        loss = pacmap(20, bank_per_speaker=2)
+        x, labels = self.speakers()
+        loss(x[::3], labels[::3])                                      # one recording per speaker: no batch pair
+        self.assertEqual(loss.stats()["anchors_with_neighbour"], 0.0)
+        value = loss(x[1::3], labels[1::3])                           # the bank supplies the neighbour
+        self.assertEqual(loss.stats()["anchors_with_neighbour"], 1.0)
+        self.assertTrue(torch.isfinite(value))
 
 
 class PaCMAPRandomBatchTest(unittest.TestCase):
@@ -145,7 +210,7 @@ class PaCMAPRandomBatchTest(unittest.TestCase):
         self.assertGreater(self.coverage(pacmap(self.N, neighbour_source="bank"), 300), 0.95)
 
     def test_with_the_bank_tight_speakers_cost_less_on_random_batches(self):
-        loss = pacmap(self.N, variant="pacmap", phase_epochs=[0, 0])  # final phase: neighbours + further pairs
+        loss = pacmap(self.N, variant="pacmap", phase_epochs=[0, 0], space="embedding")  # final phase: NB + FP
         stream = self.stream(301)
         for _ in range(300):                                          # earlier batches fill the bank
             loss(*next(stream))
@@ -188,8 +253,9 @@ class PaCMAPRandomBatchTest(unittest.TestCase):
             loss(x, labels)
         fresh = pacmap(self.N)
         fresh.load_state_dict(loss.state_dict())
-        for key in ("bank", "filled", "pointer"):
-            self.assertTrue(torch.equal(getattr(fresh, key), getattr(loss, key)), key)
+        for key, value in loss.state_dict().items():                      # bank, its counters and the map head
+            self.assertTrue(torch.equal(fresh.state_dict()[key], value), key)
+        self.assertTrue(any(key.startswith("head.") for key in loss.state_dict()))
 
 
 class RepulsorDiffusionTest(unittest.TestCase):
