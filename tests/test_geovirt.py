@@ -105,9 +105,26 @@ class SubspacePlacementTest(unittest.TestCase):
             {"use_identity_offset": False, "recordings": "distribution"},
             {"ema_momentum": 1.0},
             {"neg_classes_per_batch": -5},
+            {"mutual_crowding": "bogus"},
         ):
             with self.assertRaises(ConfigError):
                 build("generator", "identity_diffusion", {**SMALL, **bad}, embedding_dim=192, num_speakers=300)
+
+    def test_mutual_crowding_none_keeps_real_annulus_without_virtual_rejection(self):
+        real_w = weights(300, 192)
+        real = F.normalize(real_w.t(), dim=1)
+        gen = build(
+            "generator", "identity_diffusion",
+            {**SMALL, "identity": "gaussian", "recordings": "residual", "subspace_dim": 32,
+             "bank_size": 128, "mutual_crowding": "none", "joint": False},
+            embedding_dim=192, num_speakers=300,
+        ).to(DEVICE)
+        gen.on_epoch_start(1, real_w)
+        self.assertEqual(len(gen.bank["z"]), 128)
+        self.assertEqual(gen.record["crowded"], 0)
+        near = chunked_max_cos(gen.bank["z"], real)
+        self.assertGreaterEqual(float(near.min()), gen.record["nearest_low"] - 1e-5)
+        self.assertLessEqual(float(near.max()), gen.record["nearest_high"] + 1e-5)
 
 
 class EmaMeanAndPartialFCTest(unittest.TestCase):

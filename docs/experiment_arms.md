@@ -62,7 +62,7 @@ Parent: `joint_diffusion` (the main run, as decided: joint training, diffusion i
 | `geovirt_subspace_gaussian` | `geovirt_pure_tangent` | `subspace_dim: 32` | Low-rank PCA top-32 subspace + PPCA isotropic residual placement (safe when $N < D$). |
 | `geovirt_subspace_diffusion` | `geovirt_subspace_gaussian` | `identity: diffusion` | Top-32 PCA subspace MLP denoiser (stop-grad) vs Subspace-Gaussian control. |
 | `geovirt_detached` | `geovirt_subspace_gaussian` | `borrow_gradient: false` | Cuts the encoder gradient through parallel transport. |
-| `geovirt_partial_fc_10k` | `geovirt_subspace_gaussian` | `bank_size: 10000`, `neg_classes_per_batch: 1024` | Partial Virtual FC negative sampling for scaling persistent virtual libraries. |
+| `geovirt_partial_fc_10k` | `geovirt_subspace_gaussian` | `bank_size: 10000`, `neg_classes_per_batch: 4096`, `mutual_crowding: none` | Partial Virtual FC negative sampling decoupled from 1k-scale mutual crowding cutoff (calibrated neg/pos sum ~0.115×). |
 
 ## What the switches do not settle
 

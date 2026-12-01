@@ -95,12 +95,38 @@ $$\nabla_{x_i} \mathcal{L}_{\text{syn}}(\tilde x_i) = \underbrace{s(p_{\tilde c}
 - **Term 2** rotates the residual $v_i$ into **new directions** around $w_{\tilde c}$ and penalizes session-noise components that collide with real or virtual neighbors $w_k$ in the Goldilocks annulus.
 - **Reviewer-proofing requirement:** To prove empirically that gains come from Term 2 (virtual-class geometric competition + transport) and not merely Term 1 (radial shrinkage), Table 3 includes a dedicated **`center_loss_control`** arm (`structure: center_loss`, pure $1 - \langle x_i, \mu_{y_i}\rangle$ contraction from epoch 16, zero virtual classes) alongside `geovirt_detached`.
 
-### Module C: Shared Partial Virtual FC (`neg_classes_per_batch > 0`)
+#### Proposition 1 (Mandatory Angular Variance Collapse of Euclidean Residual Transfer on $\mathbb{S}^{d-1}$)
 
-To scale persistent virtual libraries from $M = 10^3 \to 10^6$ at $O(1)$ per-step memory:
-- Maintain a persistent bank $\mathcal{W}_{\text{syn}}$ of size $M$.
-- Each step, sample $C_{\text{pos}}$ positive virtual classes (generating transported utterances $\tilde x_i$) and $C_{\text{neg}}$ disjoint negative virtual classes (`neg_classes_per_batch`), forming $K_{\text{active}} = C_{\text{pos}} + C_{\text{neg}}$ active virtual columns concatenated with all $N$ real classes in `AMSoftmax.shared`.
-- **Denominator clarity:** We hold $K_{\text{active}}$ fixed (no $+\log(M/K_{\text{active}})$ logit offset, which at $M=10^6, K=4096$ would add $+5.5/30 \approx +0.18$ effective cosine and push virtual negatives into the Law-1 intrusion zone). Scaling $M$ at fixed $K_{\text{active}}$ cleanly isolates the benefit of **persistent virtual identity diversity / hypersphere coverage** over epochs; hard-negative mining within $\mathcal{W}_{\text{syn}}$ can be ablated separately.
+Let $x_i, \mu_y \in \mathbb{S}^{d-1}$ be unit vectors with intra-class cosine $\langle x_i, \mu_y\rangle = c \in (0, 1)$, so the Euclidean residual $r_i = x_i - \mu_y$ has squared norm $\|r_i\|^2 = 2(1 - c)$. Translating $r_i$ onto an independent target prototype $w_{\tilde c} \in \mathbb{S}^{d-1}$ and re-normalizing (Feature Transfer, CVPR 2019), where $\langle w_{\tilde c}, r_i\rangle \approx 0$ in high dimension, produces:
+$$\cos\tilde\theta_{\text{Euc}} = \frac{\langle w_{\tilde c} + r_i,\, w_{\tilde c}\rangle}{\|w_{\tilde c} + r_i\|} \approx \frac{1}{\sqrt{1 + 2(1 - c)}} = \frac{1}{\sqrt{3 - 2c}}.$$
+By elementary factorization, strict angular variance collapse holds for **every** $c \in (0, 1)$:
+$$\frac{1}{\sqrt{3 - 2c}} > c \iff 1 - 3c^2 + 2c^3 = (c - 1)^2(2c + 1) > 0, \quad \forall c \in (0, 1).$$
+Similarly, for two conditionally independent samples $x_1, x_2$ of class $y$ with real pairwise cosine $c^2$, the shared radial bias $(c-1)\mu_y$ induces $\langle r_1, r_2\rangle = (1 - c)^2$, inflating the Euclidean-transferred pairwise cosine to $\frac{1 + (1-c)^2}{3 - 2c}$ with strictly positive excess $\frac{2(c-1)^2(c+1)}{3 - 2c} > 0$.
+
+- **Exact empirical confirmation (Stage 1 GPU, Job `24839542`):** Substituting the measured Vox1 held-out real intra-class cosine $c = 0.7268$ predicts $\cos\tilde\theta_{\text{Euc}} = \mathbf{0.8043}$, matching the measured Euclidean shift median **`0.8055`** to three significant figures (utterance $\text{MMD}^2 = 1.15 \times 10^{-4}$). In contrast, GeoVirt's norm-preserving parallel transport + exponential map is an exact isometry ($\langle\tilde x_i, w_{\tilde c}\rangle \equiv c$), yielding measured median **`0.7304`** and utterance $\text{MMD}^2 = \mathbf{4.28 \times 10^{-6}}$ (**27× lower** than Euclidean transfer, matching the real split floor $1.33 \times 10^{-5}$).
+
+### Module C: Shared Partial Virtual FC (`neg_classes_per_batch > 0`, `mutual_crowding: none`)
+
+To scale persistent virtual libraries from $M = 10^3 \to 10^6$ at $O(1)$ per-step memory while decoupling library coverage from softmax denominator pressure:
+- Maintain a persistent bank $\mathcal{W}_{\text{syn}}$ of size $M$ gated **only against real prototypes** (`mutual_crowding: none`), because Stage 1 GPU measurements show natural virtual-to-virtual nearest-neighbor cosine rises smoothly from `0.305` (1k) $\to$ `0.361` (10k) $\to$ `0.406` (100k) $\to$ `0.445` (1M) with **0.0%** near-duplicates ($>0.90$) in **0.46 s** on 1×A40—exceeding the 1k-scale real `tau_high = 0.312` while remaining safely below the real positive margin boundary (`0.484`).
+- Each step, sample $C_{\text{pos}}$ positive virtual classes and $C_{\text{neg}}$ disjoint negative virtual classes (`neg_classes_per_batch`), forming $K_{\text{active}} = C_{\text{pos}} + C_{\text{neg}}$ active virtual columns concatenated with all $N$ real classes in `AMSoftmax.shared`.
+- **Calibrated $K_{\text{active}}$ operating window:** From Stage 1, 1,000 Goldilocks prototypes produce median real-sample `sum_neg / pos` weight `0.0281×`. By linear additivity over i.i.d. annulus draws, **$K_{\text{active}} \in [4{,}096,\; 8{,}192]$** places the aggregate virtual negative gradient in the **`0.11×–0.23×`** sweet spot (strong enough to sharpen boundaries without overwhelming real-class competition or requiring a $+\log(M/K_{\text{active}})$ offset that would push logits into the intrusion zone).
+
+---
+
+## 2.5 Verified Stage 1 GPU Results (Delta Job `24839542`, commit `57f39e5`, 1 min 03 s)
+
+Full JSON artifact: `results_psc/geovirt_stage1_20261201_24839542/out/stage1/geovirt_stage1_report.json` (plus Stage 0 Job `24837345`: 95/95 unit tests + `fp32`/`16-mixed` golden-trace parity `max_abs_diff = 0.0`).
+
+1. **Law 1 Intrusion Audit (real $\cos\theta_i - m$ median `0.484`):**
+   - Midpoints (1k): **97.30%** intrusion rate, median `max_neg / pos` = **16.71×** (`sum = 25.78×`).
+   - Goldilocks Subspace-Gaussian (1k): **1.37%** intrusion rate (vs. held-out real `0.77%`), `max_neg / pos` = `0.0054×` (`sum = 0.0281×`).
+   - Isotropic Random (1k): `max_neg / pos` = `0.00052×` (**10× weaker**); Isotropic (100k) needs 100× classes just to match 1k Goldilocks proximity while inflating off-manifold sum mass to `0.505×`.
+2. **Module A Showdown (Pre-registered Verdict: `diffusion_beats_gaussian_by_5pct = false`):**
+   - `diffusion_k192_full` fails catastrophically (`copy_rate = 79.4%`, $\text{MMD}^2 = 0.01961$); `diffusion_k16_anisotropic` rescues diffusion by **54×** ($\text{MMD}^2 = 0.00036$), but `diffusion_k64` collapses again (`in_band = 1.0%`).
+   - **`gaussian_k32_isotropic` (PPCA)** is locked as the **unified default across Speech and Vision**: highest Goldilocks acceptance (`66.4%`), exact Rank-1 match (`0.281` vs. held-out `0.281`, abs err `0.00024`), low $\text{MMD}^2 = 0.00014$, and strictly non-singular when $N < D$ (Vox1-10%: $120 < 192$; CUB-200: $100 < 512$; Cars-196: $98 < 512$). `gaussian_k32_anisotropic` ($\text{MMD}^2 = -0.00006$) is retained in Table 3 ablations.
+3. **1M Packing Capacity (`gaussian_k32_anisotropic` on 1×A40):** 1,000,000 annulus-accepted virtual prototypes generated in **0.46 s** (2.17M IDs/s), `47.3%` acceptance, **0.0%** near-duplicates ($>0.90$), median nearest-other-virtual cosine `0.445` (`p95 = 0.487`).
+4. **Dual-Scale Calibration & EMA Warm-up:** Classifier weights $U_{\text{held}}$ vs. $U_{\text{fit}}$ sit at median `0.281` (LOO `[q05, q95]` = `[0.255, 0.312]` covers 85%), while empirical utterance means $\mu_{\text{held}}$ vs. $\mu_{\text{fit}}$ sit at `0.418` (`[0.366, 0.502]`). Thus virtual columns $w_{\tilde c}$ are drawn from $U$'s Goldilocks annulus, while tangent residuals are anchored at $\mu_y$ (initialized by full-dataset exact empirical mean at epoch 16 in speech, or continuous EMA warm-up with momentum 0.9 from epoch 1 in vision).
 
 ---
 

@@ -204,6 +204,7 @@ class IdentityDiffusionParams:
     max_draws: int = 20                          # at most max_draws x bank_size candidates per refresh
     classes_per_batch: int = 50
     neg_classes_per_batch: int = 0               # Partial Virtual FC: extra negative virtual prototypes per batch
+    mutual_crowding: str = "real_high"           # real_high: reject virtual pairs > real q95 | none: real-annulus only (for M >= 10k)
     samples_per_class: int = 2
     nearest_band: Tuple[float, float] = (0.05, 0.95)   # quantiles of the real nearest-neighbour cosines
     identity_batch: int = 512                    # class directions per identity-denoising step
@@ -240,6 +241,8 @@ class IdentityDiffusionParams:
             raise ConfigError(where + "subspace_residual must be isotropic or anisotropic")
         if self.neg_classes_per_batch < 0:
             raise ConfigError(where + "neg_classes_per_batch must be >= 0")
+        if self.mutual_crowding not in ("real_high", "none"):
+            raise ConfigError(where + "mutual_crowding must be real_high or none")
         if self.denoise_recordings and self.recordings == "diffusion":
             raise ConfigError(where + "denoise_recordings is redundant with recordings: diffusion")
         if self.denoise_recordings and self.weight == 0:
@@ -468,18 +471,21 @@ class IdentityDiffusion(SyntheticGenerator):
             counts["copies"] += int((near > high).sum())
             counts["outliers"] += int((near < low).sum())
             candidates = candidates[(near >= low) & (near <= high)]
-            if len(kept) and len(candidates):
-                free = chunked_max_cos(candidates, kept) <= high
-                counts["crowded"] += int((~free).sum())
-                candidates = candidates[free]
-            clash = (candidates @ candidates.t() > high).cpu()
-            chosen = []
-            for i in range(len(candidates)):         # greedy inside the chunk
-                if any(bool(clash[i, j]) for j in chosen):
-                    counts["crowded"] += 1
-                else:
-                    chosen.append(i)
-            kept = torch.cat([kept, candidates[chosen]])[: p.bank_size]
+            if p.mutual_crowding == "real_high":
+                if len(kept) and len(candidates):
+                    free = chunked_max_cos(candidates, kept) <= high
+                    counts["crowded"] += int((~free).sum())
+                    candidates = candidates[free]
+                clash = (candidates @ candidates.t() > high).cpu()
+                chosen = []
+                for i in range(len(candidates)):         # greedy inside the chunk
+                    if any(bool(clash[i, j]) for j in chosen):
+                        counts["crowded"] += 1
+                    else:
+                        chosen.append(i)
+                kept = torch.cat([kept, candidates[chosen]])[: p.bank_size]
+            else:
+                kept = torch.cat([kept, candidates])[: p.bank_size]
         self.record = {"refresh_epoch": int(epoch), "identity": p.identity, "requested": p.bank_size,
                        "accepted": int(len(kept)), "nearest_low": low, "nearest_high": high,
                        "real_nearest_median": float(nearest_real.median()), **counts, **extra}

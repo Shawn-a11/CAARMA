@@ -1,4 +1,5 @@
-# GeoVirt Module C (Partial Virtual FC): 10k persistent virtual bank with 1,024 sampled negative virtual classes/batch.
+# GeoVirt Module C (Partial Virtual FC): 10k persistent virtual bank (real-annulus gate only, mutual_crowding: none)
+# with 4,096 sampled negative virtual classes/batch (calibrated neg/pos sum ~0.115x).
 base: geovirt_subspace_gaussian.yaml
 name: geovirt_partial_fc_10k
-generator: {params: {bank_size: 10000, neg_classes_per_batch: 1024}}
+generator: {params: {bank_size: 10000, neg_classes_per_batch: 4096, mutual_crowding: none}}
