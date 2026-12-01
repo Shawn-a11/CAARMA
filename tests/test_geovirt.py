@@ -177,5 +177,23 @@ class CenterLossControlTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(x2.grad).all() and float(x2.grad.abs().sum()) > 0)
 
 
+class Stage1OfflineRegressionTest(unittest.TestCase):
+    """Regression for incident 2026-12-01 (job 24837345): k == dim unconditional Denoiser cond shape."""
+
+    def test_stage1_offline_full_dim_denoiser_cond_shape(self):
+        from tools.geovirt_subspace_offline_check import draw_candidates, train_denoiser
+
+        real_fit = F.normalize(weights(40, 192).t(), dim=1)
+        g = torch.Generator(device=DEVICE).manual_seed(0)
+        mean = real_fit.mean(0, keepdim=True)
+        factor = torch.eye(192, device=DEVICE)
+        model, losses = train_denoiser(real_fit, dim=192, unit=True, hidden=32, steps=4,
+                                       iterations=2, batch_size=16, lr=1e-3, seed=0)
+        self.assertTrue(all(torch.isfinite(torch.tensor(v)) for v in losses))
+        cand = draw_candidates("diffusion", 192, "full", 8, real_fit, None, mean, factor, model, g, chunk=8)
+        self.assertEqual(tuple(cand.shape), (8, 192))
+        torch.testing.assert_close(cand.norm(dim=1), torch.ones(8, device=DEVICE), atol=1e-5, rtol=0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

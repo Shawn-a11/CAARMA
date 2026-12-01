@@ -41,25 +41,32 @@ python -c "import train_paper_aligned, caarma.train, caarma.components, caarma.c
   || { echo "PREFLIGHT_IMPORT_FAILED"; exit 3; }
 
 echo "== Stage 0a: unit tests (including tests.test_geovirt)"
-if ! python -m unittest -v \
-    tests.test_config_system tests.test_experiment_arms tests.test_component_parity \
-    tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator \
-    tests.test_remaining_components tests.test_identity_diffusion tests.test_geovirt \
-    tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt"; then
-  echo "UNIT_TESTS_FAILED"
-  FAIL=1
-fi
+if [ "${STAGE1_ONLY:-0}" = "1" ]; then
+  if ! python -m unittest -v tests.test_geovirt 2>&1 | tee "$OUT/unit_tests.txt"; then
+    echo "UNIT_TESTS_FAILED"
+    FAIL=1
+  fi
+else
+  if ! python -m unittest -v \
+      tests.test_config_system tests.test_experiment_arms tests.test_component_parity \
+      tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator \
+      tests.test_remaining_components tests.test_identity_diffusion tests.test_geovirt \
+      tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt"; then
+    echo "UNIT_TESTS_FAILED"
+    FAIL=1
+  fi
 
-echo "== Stage 0b: golden trace fp32"
-if ! python tools/golden_trace.py --out "$OUT" --precision 32-true --cache "$HF_HOME" 2>&1 | tee "$OUT/trace_fp32.log"; then
-  echo "TRACE_FP32_FAILED"
-  FAIL=1
-fi
+  echo "== Stage 0b: golden trace fp32"
+  if ! python tools/golden_trace.py --out "$OUT" --precision 32-true --cache "$HF_HOME" 2>&1 | tee "$OUT/trace_fp32.log"; then
+    echo "TRACE_FP32_FAILED"
+    FAIL=1
+  fi
 
-echo "== Stage 0c: golden trace 16-mixed"
-if ! python tools/golden_trace.py --out "$OUT" --precision 16-mixed --cache "$HF_HOME" 2>&1 | tee "$OUT/trace_fp16.log"; then
-  echo "TRACE_FP16_FAILED"
-  FAIL=1
+  echo "== Stage 0c: golden trace 16-mixed"
+  if ! python tools/golden_trace.py --out "$OUT" --precision 16-mixed --cache "$HF_HOME" 2>&1 | tee "$OUT/trace_fp16.log"; then
+    echo "TRACE_FP16_FAILED"
+    FAIL=1
+  fi
 fi
 
 echo "== Stage 1: GeoVirt offline subspace, Law 1, 1k->1M packing, and Module B check"

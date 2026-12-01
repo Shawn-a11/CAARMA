@@ -121,7 +121,7 @@ def train_denoiser(data: torch.Tensor, dim: int, unit: bool, hidden: int, steps:
         model = Denoiser(dim, hidden, steps, cond_dim=0, unit=unit).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     g = torch.Generator(device=device).manual_seed(seed)
-    cond = torch.zeros((batch_size, 0), device=device) if not unit else torch.zeros((batch_size, dim), device=device)
+    cond = torch.zeros((batch_size, 0), device=device)
     losses = []
     n = len(data)
     model.train()
@@ -158,7 +158,7 @@ def draw_candidates(kind: str, k: int, residual_mode: str, n_draw: int, real_fit
                 z_k = model.sample(torch.zeros((b, 0), device=device), g)
                 cand = subspace_decode(z_k, sub, g, residual_mode=residual_mode)
             else:
-                cand = model.sample(torch.zeros((b, dim), device=device), g)
+                cand = model.sample(torch.zeros((b, 0), device=device), g)
         else:
             raise ValueError(kind)
         out.append(cand)
@@ -454,12 +454,24 @@ def main():
     held_profile = rank_profile(U_held, U_fit, exclude_self=False)
     loo_profile = rank_profile(U_fit, U_fit, exclude_self=True)
     held_near = (U_held @ U_fit.t()).max(1).values
+    # Also compute empirical utterance unit means mu_k for held-out vs fit speakers (reflects test-time embedding space)
+    emp_means = U.clone()
+    u_spk, u_inv = labels.unique(return_inverse=True)
+    u_sums = torch.zeros(len(u_spk), dim, device=device)
+    u_sums.index_add_(0, u_inv, units)
+    emp_means[u_spk] = F.normalize(u_sums, dim=1)
+    mu_fit = emp_means[fit_spk_mask]
+    mu_held = emp_means[held]
+    mu_held_vs_u_fit_profile = rank_profile(mu_held, U_fit, exclude_self=False)
+    mu_held_vs_mu_fit_profile = rank_profile(mu_held, mu_fit, exclude_self=False)
     report["goldilocks_calibration"] = {
         "loo_band_q05_q95": [q05, q95],
         "loo_band_q10_q90": [q10, q90],
         "held_share_inside_loo_q05_q95": float(((held_near >= q05) & (held_near <= q95)).float().mean().item()),
         "loo_rank_profile": loo_profile,
         "held_unseen_rank_profile": held_profile,
+        "held_empirical_mean_vs_U_fit_profile": mu_held_vs_u_fit_profile,
+        "held_empirical_mean_vs_mu_fit_profile": mu_held_vs_mu_fit_profile,
     }
 
     # ------------------------------------------------------------------ 2. Subspace-Diffusion vs Subspace-Gaussian
