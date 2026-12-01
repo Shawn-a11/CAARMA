@@ -1,0 +1,4 @@
+# GeoVirt (Subspace-Gaussian): low-rank top-32 PCA subspace + PPCA isotropic residual + EMA Riemannian transport.
+base: geovirt_pure_tangent.yaml
+name: geovirt_subspace_gaussian
+generator: {params: {subspace_dim: 32}}

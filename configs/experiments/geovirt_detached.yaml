@@ -1,0 +1,4 @@
+# GeoVirt gradient ablation: identical transported samples, gradient to encoder cut.
+base: geovirt_subspace_gaussian.yaml
+name: geovirt_detached
+generator: {params: {borrow_gradient: false}}

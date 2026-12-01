@@ -55,7 +55,89 @@ import torch.nn.functional as F
 from torch import nn
 
 from caarma.components.base import SyntheticBatch, SyntheticGenerator
+from caarma.components.structure import _gather_rows
 from caarma.registry import ConfigError, register
+
+
+def chunked_max_cos(a: torch.Tensor, b: torch.Tensor, block: int = 8192) -> torch.Tensor:
+    """Row-wise max cosine similarity between unit matrices a (M, D) and b (N, D) without O(M*N) peak memory."""
+    if len(b) <= block:
+        return (a @ b.t()).max(1).values
+    best = torch.full((len(a),), -2.0, device=a.device, dtype=a.dtype)
+    for start in range(0, len(b), block):
+        chunk_max = (a @ b[start : start + block].t()).max(1).values
+        best = torch.maximum(best, chunk_max)
+    return best
+
+
+@torch.no_grad()
+def fit_subspace(real: torch.Tensor, subspace_dim: int, prev_basis: Optional[torch.Tensor] = None) -> dict:
+    """Fit a sign-canonicalized top-k PCA subspace + orthogonal residual statistics on unit class directions."""
+    real = real.detach().float()
+    n, dim = real.shape
+    k = int(subspace_dim)
+    if not 0 < k < dim:
+        raise ValueError(f"subspace_dim must lie in (0, {dim}), got {k}")
+    mean = real.mean(0)
+    centered = real - mean
+    cov = centered.t() @ centered / max(1, n - 1)
+    cov = 0.5 * (cov + cov.t())
+    eigvals, eigvecs = torch.linalg.eigh(cov)
+    eigvals = eigvals.flip(0).clamp(min=0.0)
+    eigvecs = eigvecs.flip(1)
+    basis = eigvecs[:, :k]
+    if prev_basis is not None and prev_basis.shape == basis.shape:
+        dots = (basis * prev_basis.to(basis.device, basis.dtype)).sum(0)
+        signs = torch.where(dots < 0, -1.0, 1.0)
+    else:
+        pivot = basis.abs().argmax(dim=0)
+        signs = torch.where(basis[pivot, torch.arange(k, device=basis.device)] < 0, -1.0, 1.0)
+    basis = basis * signs[None, :]
+    pc_std = eigvals[:k].clamp(min=1e-6).sqrt()
+    resid_vals = eigvals[k:]
+    resid_iso_std = resid_vals.mean().clamp(min=0.0).sqrt()
+    resid_basis = eigvecs[:, k:]
+    resid_std = resid_vals.clamp(min=0.0).sqrt()
+    explained = eigvals[:k].sum() / eigvals.sum().clamp(min=1e-12)
+    return {
+        "mean": mean.contiguous(),
+        "basis": basis.contiguous(),
+        "pc_std": pc_std.contiguous(),
+        "resid_iso_std": resid_iso_std.reshape(()).contiguous(),
+        "resid_basis": resid_basis.contiguous(),
+        "resid_std": resid_std.contiguous(),
+        "explained_ratio": explained.reshape(()).contiguous(),
+    }
+
+
+def subspace_encode(directions: torch.Tensor, sub: dict) -> torch.Tensor:
+    """Project unit directions onto standardized top-k PCA coordinates (differentiable w.r.t. directions)."""
+    mean = sub["mean"].to(directions.device, directions.dtype)
+    basis = sub["basis"].to(directions.device, directions.dtype)
+    pc_std = sub["pc_std"].to(directions.device, directions.dtype)
+    return ((directions - mean) @ basis) / pc_std
+
+
+@torch.no_grad()
+def subspace_decode(z_k: torch.Tensor, sub: dict, g: torch.Generator, residual_mode: str = "isotropic") -> torch.Tensor:
+    """Map standardized top-k coordinates + orthogonal residual noise back to the unit sphere."""
+    device = z_k.device
+    mean = sub["mean"].to(device)
+    basis = sub["basis"].to(device)
+    pc_std = sub["pc_std"].to(device)
+    principal = mean + (z_k * pc_std) @ basis.t()
+    if residual_mode == "isotropic":
+        eps = torch.randn((len(z_k), mean.shape[0]), device=device, generator=g)
+        eps_perp = eps - (eps @ basis) @ basis.t()
+        resid = sub["resid_iso_std"].to(device) * eps_perp
+    elif residual_mode == "anisotropic":
+        resid_basis = sub["resid_basis"].to(device)
+        resid_std = sub["resid_std"].to(device)
+        eps_perp = torch.randn((len(z_k), resid_basis.shape[1]), device=device, generator=g)
+        resid = (eps_perp * resid_std) @ resid_basis.t()
+    else:
+        raise ValueError(f"Unknown residual_mode {residual_mode!r}")
+    return F.normalize(principal + resid, dim=1)
 
 
 class Denoiser(nn.Module):
@@ -109,7 +191,7 @@ class Denoiser(nn.Module):
 
 @dataclass(frozen=True)
 class IdentityDiffusionParams:
-    identity: str = "diffusion"                  # diffusion (192-d) | coordinate (map, then 192-d) | gaussian (control)
+    identity: str = "diffusion"                  # diffusion (192-d or subspace) | coordinate | gaussian (control)
     recordings: str = "diffusion"                # diffusion | distribution | residual (borrowed real variation)
     borrow_gradient: bool = True                 # residual: the borrowed variation carries the encoder's gradient
     denoise_recordings: bool = False             # recordings not from diffusion: still train the utterance denoiser,
@@ -121,9 +203,15 @@ class IdentityDiffusionParams:
     bank_size: int = 1000
     max_draws: int = 20                          # at most max_draws x bank_size candidates per refresh
     classes_per_batch: int = 50
+    neg_classes_per_batch: int = 0               # Partial Virtual FC: extra negative virtual prototypes per batch
     samples_per_class: int = 2
     nearest_band: Tuple[float, float] = (0.05, 0.95)   # quantiles of the real nearest-neighbour cosines
     identity_batch: int = 512                    # class directions per identity-denoising step
+    subspace_dim: int = 0                        # 0: full dim; 0 < k < dim: PCA top-k subspace placement (GeoVirt A)
+    subspace_residual: str = "isotropic"         # isotropic (PPCA, safe for N < D) | anisotropic (full orth. cov.)
+    residual_base: str = "classifier_weight"     # classifier_weight (W - frozen offset) | ema_mean (online EMA mu_y)
+    ema_momentum: float = 0.9                    # EMA momentum for residual_base: ema_mean
+    use_identity_offset: bool = True             # residual: add frozen per-virtual-class offset delta_c before exp_map
     steps: int = 100
     hidden: int = 512
     seed: int = 42
@@ -136,6 +224,22 @@ class IdentityDiffusionParams:
                                       "recordings diffusion|distribution|residual")
         if not self.borrow_gradient and self.recordings != "residual":
             raise ConfigError(where + "borrow_gradient: false only applies to recordings: residual")
+        if self.residual_base not in ("classifier_weight", "ema_mean"):
+            raise ConfigError(where + "residual_base must be classifier_weight or ema_mean")
+        if self.residual_base == "ema_mean" and self.recordings != "residual":
+            raise ConfigError(where + "residual_base: ema_mean only applies to recordings: residual")
+        if not 0.0 <= self.ema_momentum < 1.0:
+            raise ConfigError(where + "ema_momentum must lie in [0, 1)")
+        if not self.use_identity_offset and self.recordings != "residual":
+            raise ConfigError(where + "use_identity_offset: false only applies to recordings: residual")
+        if self.subspace_dim < 0:
+            raise ConfigError(where + "subspace_dim must be >= 0")
+        if self.subspace_dim > 0 and self.identity == "coordinate":
+            raise ConfigError(where + "subspace_dim > 0 cannot be combined with identity: coordinate")
+        if self.subspace_residual not in ("isotropic", "anisotropic"):
+            raise ConfigError(where + "subspace_residual must be isotropic or anisotropic")
+        if self.neg_classes_per_batch < 0:
+            raise ConfigError(where + "neg_classes_per_batch must be >= 0")
         if self.denoise_recordings and self.recordings == "diffusion":
             raise ConfigError(where + "denoise_recordings is redundant with recordings: diffusion")
         if self.denoise_recordings and self.weight == 0:
@@ -157,19 +261,31 @@ class IdentityDiffusion(SyntheticGenerator):
     def __init__(self, params: IdentityDiffusionParams, embedding_dim: int = 192, **_):
         super().__init__()
         self.p, self.dim = params, int(embedding_dim)
+        if params.subspace_dim >= self.dim:
+            raise ConfigError(f"generator/identity_diffusion: subspace_dim ({params.subspace_dim}) "
+                              f"must be < embedding_dim ({self.dim})")
         self.fit_epoch = params.start_epoch if params.recordings != "diffusion" else None
         # Extra weights must not shift the run's random streams. They are initialised on the CPU, whose stream is
         # restored here; no torch.manual_seed, which would also reseed the GPU streams.
         with torch.random.fork_rng(devices=[]):
-            self.identity_net = Denoiser(self.dim, params.hidden, params.steps) \
-                if params.identity == "diffusion" else None
+            if params.identity == "diffusion":
+                if params.subspace_dim > 0:
+                    self.identity_net = Denoiser(params.subspace_dim, params.hidden, params.steps,
+                                                 cond_dim=0, unit=False)
+                else:
+                    self.identity_net = Denoiser(self.dim, params.hidden, params.steps)
+            else:
+                self.identity_net = None
             self.utterance_net = Denoiser(self.dim, params.hidden, params.steps) \
                 if params.recordings == "diffusion" or params.denoise_recordings else None
         self.coordinate_net = None   # identity: coordinate; built in connect(), where the map size is known
         self._structure = None       # the structure component in a tuple, so it is not registered a second time
-        self.spread = None       # fitted state of the distribution / residual recordings
-        self.bank = None         # {"z": (K, D) unit identities, "offset": (K, D) fixed offset noise}
-        self.record = None       # what the last refresh accepted and rejected
+        self.spread = None           # fitted state of the distribution / residual recordings
+        self.ema_means = None        # (N, D) online EMA empirical unit speaker means (residual_base: ema_mean)
+        self._ema_pending = None     # detached (embeddings, labels) recorded during _g_step, applied in end_batch
+        self.subspace = None         # PCA subspace dict when subspace_dim > 0
+        self.bank = None             # {"z": (K, D) unit identities, "offset": (K, D) fixed offset noise}
+        self.record = None           # what the last refresh accepted and rejected
         self.batch_seed = params.seed
         self._cached = None
 
@@ -197,10 +313,55 @@ class IdentityDiffusion(SyntheticGenerator):
         self.batch_seed = (1_000_003 * (int(epoch) + 1) + 7_919 * int(rank) + int(batch_idx)
                            + 104_729 * self.p.seed) % (2 ** 58)
         self._cached = None
+        self._ema_pending = None
+
+    @torch.no_grad()
+    def _apply_ema(self, embeddings: torch.Tensor, labels: torch.Tensor) -> None:
+        units = F.normalize(embeddings.detach().float(), dim=1)
+        labels = labels.detach().long()
+        units, labels = _gather_rows(units, labels)
+        device = units.device
+        if self.ema_means.device != device:
+            self.ema_means = self.ema_means.to(device)
+        uniq, inv = labels.unique(return_inverse=True)
+        sums = torch.zeros(len(uniq), units.shape[1], device=device, dtype=torch.float32)
+        sums.index_add_(0, inv, units)
+        batch_means = F.normalize(sums, dim=1)
+        m = float(self.p.ema_momentum)
+        self.ema_means[uniq] = F.normalize(m * self.ema_means[uniq] + (1.0 - m) * batch_means, dim=1)
 
     def end_batch(self, main_update):
+        if main_update and self._ema_pending is not None and self.ema_means is not None:
+            self._apply_ema(*self._ema_pending)
+        self._ema_pending = None
         self._cached = None
         return None
+
+    # ---------------------------------------------------------------- subspace basis (GeoVirt Module A)
+    @torch.no_grad()
+    def _update_subspace(self, real: torch.Tensor) -> None:
+        device = real.device
+        k = self.p.subspace_dim
+        distributed = dist.is_available() and dist.is_initialized()
+        prev = None if self.subspace is None else self.subspace["basis"]
+        if not distributed or dist.get_rank() == 0:
+            sub = fit_subspace(real, k, prev_basis=prev)
+        else:
+            d = self.dim
+            sub = {
+                "mean": torch.empty(d, device=device, dtype=torch.float32),
+                "basis": torch.empty(d, k, device=device, dtype=torch.float32),
+                "pc_std": torch.empty(k, device=device, dtype=torch.float32),
+                "resid_iso_std": torch.empty((), device=device, dtype=torch.float32),
+                "resid_basis": torch.empty(d, d - k, device=device, dtype=torch.float32),
+                "resid_std": torch.empty(d - k, device=device, dtype=torch.float32),
+                "explained_ratio": torch.empty((), device=device, dtype=torch.float32),
+            }
+        if distributed:
+            for key in sorted(sub):
+                sub[key] = sub[key].to(device).contiguous()
+                dist.broadcast(sub[key], 0)
+        self.subspace = sub
 
     # ---------------------------------------------------------------- joint training
     def auxiliary_loss(self, embeddings, labels, class_weights):
@@ -220,6 +381,11 @@ class IdentityDiffusion(SyntheticGenerator):
                     y = (y if self.p.joint else y.detach())[rows]       # joint: also trains the map head
                     total = total + self.coordinate_net.loss(y, y.new_zeros((len(y), 0)), g)
                     total = total + self.identity_net.loss(directions[rows], y, g)
+                elif self.p.subspace_dim > 0:
+                    if self.subspace is None:
+                        self._update_subspace(directions.detach())
+                    z_k = subspace_encode(directions[rows], self.subspace)
+                    total = total + self.identity_net.loss(z_k, z_k.new_zeros((len(z_k), 0)), g)
                 else:
                     total = total + self.identity_net.loss(directions[rows], torch.zeros_like(directions[rows]), g)
             if self.utterance_net is not None:
@@ -229,12 +395,15 @@ class IdentityDiffusion(SyntheticGenerator):
     # ---------------------------------------------------------------- new identities
     def on_epoch_start(self, epoch, class_weights):
         p = self.p
+        real = F.normalize(class_weights.detach().float().t(), dim=1)
+        due = epoch >= p.start_epoch and p.refresh_every > 0 and (epoch - p.start_epoch) % p.refresh_every == 0
+        if p.subspace_dim > 0 and (self.subspace is None or epoch == 0 or due):
+            self._update_subspace(real)
         if epoch < p.start_epoch:
             return
-        due = p.refresh_every > 0 and (epoch - p.start_epoch) % p.refresh_every == 0
         if self.bank is not None and not due:
             return
-        self._refresh(F.normalize(class_weights.detach().float().t(), dim=1), epoch)
+        self._refresh(real, epoch)
 
     @torch.no_grad()
     def _refresh(self, real, epoch):
@@ -264,31 +433,43 @@ class IdentityDiffusion(SyntheticGenerator):
         nearest_real = cosine.max(1).values
         low, high = torch.quantile(nearest_real, torch.tensor(p.nearest_band, device=device)).tolist()
         g = torch.Generator(device=device).manual_seed(p.seed * 7_919 + epoch)
-        if p.identity == "gaussian":
+        if p.subspace_dim > 0 and self.subspace is None:
+            self.subspace = fit_subspace(real, p.subspace_dim)
+        if p.identity == "gaussian" and p.subspace_dim == 0:
             from criterion.reparam_speaker_generator import psd_factor
             mean = real.mean(0, keepdim=True)
             factor, _ = psd_factor((real - mean).t() @ (real - mean) / max(1, len(real) - 1))
         counts, extra = {"drawn": 0, "copies": 0, "outliers": 0, "crowded": 0}, {}
+        if p.subspace_dim > 0:
+            extra["subspace_dim"] = int(p.subspace_dim)
+            extra["subspace_explained"] = float(self.subspace["explained_ratio"])
         kept = real.new_zeros((0, self.dim))
         chunk = 256
         while len(kept) < p.bank_size and counts["drawn"] < p.max_draws * p.bank_size:
             if p.identity == "gaussian":
-                noise = torch.randn(chunk, self.dim, device=device, generator=g)
-                candidates = F.normalize(mean + noise @ factor.t(), dim=1)
+                if p.subspace_dim > 0:
+                    z_k = torch.randn(chunk, p.subspace_dim, device=device, generator=g)
+                    candidates = subspace_decode(z_k, self.subspace, g, residual_mode=p.subspace_residual)
+                else:
+                    noise = torch.randn(chunk, self.dim, device=device, generator=g)
+                    candidates = F.normalize(mean + noise @ factor.t(), dim=1)
             elif p.identity == "coordinate":
                 y = self.coordinate_net.sample(real.new_zeros((chunk, 0)), g)
                 candidates = self.identity_net.sample(y, g)
                 if not extra:
                     extra = self._coordinate_check(y, candidates, real)
+            elif p.subspace_dim > 0:
+                z_k = self.identity_net.sample(real.new_zeros((chunk, 0)), g)
+                candidates = subspace_decode(z_k, self.subspace, g, residual_mode=p.subspace_residual)
             else:
                 candidates = self.identity_net.sample(real.new_zeros((chunk, self.dim)), g)
             counts["drawn"] += chunk
-            near = (candidates @ real.t()).max(1).values
+            near = chunked_max_cos(candidates, real)
             counts["copies"] += int((near > high).sum())
             counts["outliers"] += int((near < low).sum())
             candidates = candidates[(near >= low) & (near <= high)]
             if len(kept) and len(candidates):
-                free = (candidates @ kept.t()).max(1).values <= high
+                free = chunked_max_cos(candidates, kept) <= high
                 counts["crowded"] += int((~free).sum())
                 candidates = candidates[free]
             clash = (candidates @ candidates.t() > high).cpu()
@@ -303,7 +484,7 @@ class IdentityDiffusion(SyntheticGenerator):
                        "accepted": int(len(kept)), "nearest_low": low, "nearest_high": high,
                        "real_nearest_median": float(nearest_real.median()), **counts, **extra}
         if len(kept):
-            self.record["accepted_nearest_median"] = float((kept @ real.t()).max(1).values.median())
+            self.record["accepted_nearest_median"] = float(chunked_max_cos(kept, real).median())
         return kept
 
     def _coordinate_check(self, y, candidates, real):
@@ -332,9 +513,15 @@ class IdentityDiffusion(SyntheticGenerator):
         return self.spread
 
     def _choose(self, z, g):
-        """This batch's classes, and the class index of every sample."""
-        chosen = torch.randperm(len(z), device=z.device, generator=g)[: self.p.classes_per_batch]
-        return chosen, torch.arange(len(chosen), device=z.device).repeat_interleave(self.p.samples_per_class)
+        """This batch's positive virtual classes, optional Partial-FC negative classes, and per-sample labels."""
+        perm = torch.randperm(len(z), device=z.device, generator=g)
+        chosen = perm[: self.p.classes_per_batch]
+        neg = perm[len(chosen) : len(chosen) + self.p.neg_classes_per_batch]
+        return chosen, neg, torch.arange(len(chosen), device=z.device).repeat_interleave(self.p.samples_per_class)
+
+    def _active_weights(self, z, chosen, neg, dtype):
+        weights = z[chosen] if len(neg) == 0 else torch.cat([z[chosen], z[neg]], dim=0)
+        return weights.t().to(dtype)
 
     def _borrowed(self, embeddings, labels, class_weights):
         from criterion.reparam_speaker_generator import exp_map, log_map, project, transport
@@ -342,7 +529,7 @@ class IdentityDiffusion(SyntheticGenerator):
         g = self._rng(device, 2)
         z, offset = self.bank["z"].to(device), self.bank["offset"].to(device)
         with torch.autocast(device_type=device.type, enabled=False):
-            chosen, index = self._choose(z, g)
+            chosen, neg, index = self._choose(z, g)
             # Anchors: every real recording is used about equally often, and the samples of one class borrow from
             # different recordings (as long as samples_per_class <= batch size).
             n = len(embeddings)
@@ -351,14 +538,30 @@ class IdentityDiffusion(SyntheticGenerator):
             anchor = order[(index + sample * max(1, n // p.samples_per_class)) % n]
             speaker = labels.to(device)[anchor]
             x = F.normalize(embeddings.float(), dim=1)[anchor]
-            own = F.normalize(class_weights.float().t()[speaker], dim=1)
-            if not p.borrow_gradient:
-                x, own = x.detach(), own.detach()
+            if p.residual_base == "ema_mean":
+                if self.ema_means is None:
+                    raise RuntimeError("generator/identity_diffusion: EMA speaker means have not been fitted")
+                own = F.normalize(self.ema_means.to(device)[speaker].detach().float(), dim=1)
+                if not p.borrow_gradient:
+                    x = x.detach()
+                variation = log_map(own, x)
+                if torch.is_grad_enabled():
+                    self._ema_pending = (embeddings.detach().float(), labels.detach().long())
+            else:
+                own = F.normalize(class_weights.float().t()[speaker], dim=1)
+                if not p.borrow_gradient:
+                    x, own = x.detach(), own.detach()
+                variation = log_map(own, x) - project(own, spread["offsets"][speaker])
             base = z[chosen][index]
-            shift = project(base, spread["gain"] * (offset[chosen][index] @ spread["A"].t()))
-            variation = log_map(own, x) - project(own, spread["offsets"][speaker])
-            samples = exp_map(base, shift + transport(variation, own, base))
-        return SyntheticBatch(embeddings=samples, labels=index, class_weights=z[chosen].t().to(class_weights.dtype))
+            transported = transport(variation, own, base)
+            if p.use_identity_offset:
+                shift = project(base, spread["gain"] * (offset[chosen][index] @ spread["A"].t()))
+                tangent = shift + transported
+            else:
+                tangent = transported
+            samples = exp_map(base, tangent)
+        return SyntheticBatch(embeddings=samples, labels=index,
+                              class_weights=self._active_weights(z, chosen, neg, class_weights.dtype))
 
     @torch.no_grad()
     def _recordings(self, device, dtype):
@@ -366,7 +569,7 @@ class IdentityDiffusion(SyntheticGenerator):
         g = self._rng(device, 2)
         z, offset = self.bank["z"].to(device), self.bank["offset"].to(device)
         with torch.autocast(device_type=device.type, enabled=False):
-            chosen, index = self._choose(z, g)
+            chosen, neg, index = self._choose(z, g)
             base = z[chosen][index]
             if p.recordings == "diffusion":
                 samples = self.utterance_net.sample(base, g)
@@ -376,36 +579,62 @@ class IdentityDiffusion(SyntheticGenerator):
                 eps = torch.randn(base.shape, device=device, generator=g)
                 tangent = offset[chosen][index] @ self.spread["A"].t() + eps @ self.spread["B"].t()
                 samples = exp_map(base, project(base, self.spread["gain"] * tangent))
-        return SyntheticBatch(embeddings=samples, labels=index, class_weights=z[chosen].t().to(dtype))
+        return SyntheticBatch(embeddings=samples, labels=index,
+                              class_weights=self._active_weights(z, chosen, neg, dtype))
 
     # ---------------------------------------------------------------- fitted state and checkpoints
     def fit(self, units, labels, class_directions):
         from criterion.reparam_speaker_generator import fit_speaker_distribution
-        return fit_speaker_distribution(units, labels, class_directions, seed=self.p.seed)
+        state, record = fit_speaker_distribution(units, labels, class_directions, seed=self.p.seed)
+        if self.p.residual_base == "ema_mean":
+            with torch.no_grad(), torch.autocast(device_type=units.device.type, enabled=False):
+                u = F.normalize(units.float(), dim=1)
+                num_spk, dim = class_directions.shape
+                means = F.normalize(class_directions.detach().float(), dim=1).clone()
+                uniq, inv = labels.long().unique(return_inverse=True)
+                sums = torch.zeros(len(uniq), dim, device=u.device, dtype=torch.float32)
+                sums.index_add_(0, inv, u)
+                means[uniq] = F.normalize(sums, dim=1)
+                state["means"] = means.contiguous()
+        return state, record
 
     def empty_state(self, dim, num_speakers, device):
         from criterion.reparam_speaker_generator import ReparamSpeakerGenerator
-        return ReparamSpeakerGenerator.empty_state(dim, num_speakers, device)
+        state = ReparamSpeakerGenerator.empty_state(dim, num_speakers, device)
+        if self.p.residual_base == "ema_mean":
+            state["means"] = torch.zeros(num_speakers, dim, device=device)
+        return state
 
     def load_state(self, state):
         if not all(torch.isfinite(value).all() for value in state.values()):
             raise RuntimeError("non-finite speaker distribution")
-        self.spread = {key: value.detach().float() for key, value in state.items()}
+        self.spread = {key: value.detach().float() for key, value in state.items() if key != "means"}
+        if "means" in state:
+            self.ema_means = F.normalize(state["means"].detach().float(), dim=1)
 
     def state_tensors(self):
-        return None if self.spread is None else {k: v.detach().cpu() for k, v in self.spread.items()}
+        if self.spread is None:
+            return None
+        out = {k: v.detach().cpu() for k, v in self.spread.items()}
+        if self.ema_means is not None:
+            out["means"] = self.ema_means.detach().cpu()
+        return out
 
     def checkpoint_state(self):
-        if self.spread is None and self.bank is None:
+        if self.spread is None and self.bank is None and self.subspace is None:
             return None
         bank = None if self.bank is None else {k: v.detach().cpu() for k, v in self.bank.items()}
-        return {"spread": self.state_tensors(), "bank": bank, "record": self.record}
+        subspace = None if self.subspace is None else {k: v.detach().cpu() for k, v in self.subspace.items()}
+        return {"spread": self.state_tensors(), "bank": bank, "subspace": subspace, "record": self.record}
 
     def restore_checkpoint_state(self, state, device):
-        if state["spread"] is not None:
+        if state.get("spread") is not None:
             self.load_state({k: v.to(device) for k, v in state["spread"].items()})
-        self.bank = None if state["bank"] is None else {k: v.to(device) for k, v in state["bank"].items()}
-        self.record = state["record"]
+        self.bank = None if state.get("bank") is None else {k: v.to(device) for k, v in state["bank"].items()}
+        self.subspace = None if state.get("subspace") is None else {
+            k: v.to(device) for k, v in state["subspace"].items()
+        }
+        self.record = state.get("record")
 
     def epoch_summary(self):
         return self.record

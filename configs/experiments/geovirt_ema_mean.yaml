@@ -1,0 +1,4 @@
+# GeoVirt ablation: replace classifier weight W_y - frozen offset with online EMA empirical speaker mean mu_y.
+base: r2_borrowed.yaml
+name: geovirt_ema_mean
+generator: {params: {residual_base: ema_mean}}

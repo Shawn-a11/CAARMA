@@ -253,3 +253,77 @@ class PaCMAPStructure(StructureLoss):
         if p.neighbour_source == "bank" and self.training:
             self._store(units, labels)
         return p.weight * total
+
+
+@dataclass(frozen=True)
+class CenterLossParams:
+    weight: float = 0.1            # multiplier of (1 - cos(unit(x), ema_mean[y]))
+    start_epoch: int = 16          # active from this epoch (matches shared_start_epoch; EMA warms up earlier)
+    ema_momentum: float = 0.9      # exponential moving average momentum for empirical unit speaker means
+
+    def check(self) -> None:
+        from caarma.registry import ConfigError
+        if self.weight < 0 or self.start_epoch < 0 or not 0.0 <= self.ema_momentum < 1.0:
+            raise ConfigError("structure/center_loss: weight >= 0, start_epoch >= 0, 0 <= ema_momentum < 1")
+
+
+@register("structure", "center_loss")
+class SphericalCenterLoss(StructureLoss):
+    """Spherical intra-class contraction control (ablation baseline for GeoVirt Module B).
+
+    Pulls each unit embedding toward its speaker's detached EMA empirical unit mean mu_y:
+        L_center = weight * mean(1 - <unit(x_i), mu_{y_i}>).
+    Separates pure radial contraction toward mu_y from virtual-class neighborhood competition.
+    """
+
+    Params = CenterLossParams
+
+    def __init__(self, params: CenterLossParams, num_speakers: int = 0, embedding_dim: int = 192, **_):
+        super().__init__()
+        if num_speakers < 2:
+            raise ValueError("structure/center_loss needs num_speakers >= 2")
+        self.p = params
+        self.epoch = 0
+        self._stats = None
+        self.register_buffer("means", torch.zeros(int(num_speakers), int(embedding_dim)))
+        self.register_buffer("seen", torch.zeros(int(num_speakers), dtype=torch.bool))
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
+
+    def stats(self):
+        return self._stats
+
+    @torch.no_grad()
+    def _update(self, units, labels):
+        units, labels = _gather_rows(units.detach().float(), labels.detach().long())
+        uniq, inv = labels.unique(return_inverse=True)
+        sums = torch.zeros(len(uniq), units.shape[1], device=units.device, dtype=torch.float32)
+        sums.index_add_(0, inv, units)
+        batch_means = torch.nn.functional.normalize(sums, dim=1)
+        m = float(self.p.ema_momentum)
+        prev_seen = self.seen[uniq]
+        updated = torch.where(
+            prev_seen[:, None],
+            torch.nn.functional.normalize(m * self.means[uniq] + (1.0 - m) * batch_means, dim=1),
+            batch_means,
+        )
+        self.means[uniq] = updated.to(self.means.dtype)
+        self.seen[uniq] = True
+
+    def forward(self, embeddings, labels):
+        p = self.p
+        with torch.autocast(device_type=embeddings.device.type, enabled=False):
+            units = torch.nn.functional.normalize(embeddings.float(), dim=1)
+            labels = labels.long()
+            valid = self.seen[labels]
+            if self.epoch >= p.start_epoch and p.weight > 0 and valid.any():
+                cos = (units[valid] * self.means[labels[valid]].detach().float()).sum(dim=1)
+                loss = p.weight * (1.0 - cos).mean()
+                self._stats = {"mean_cos": float(cos.detach().mean()), "active_share": float(valid.float().mean())}
+            else:
+                loss = units.new_zeros(())
+                self._stats = {"mean_cos": 0.0, "active_share": 0.0}
+            if self.training:
+                self._update(units, labels)
+            return loss

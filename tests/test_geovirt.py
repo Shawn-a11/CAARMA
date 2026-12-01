@@ -1,0 +1,181 @@
+"""GeoVirt upgrades: safe manifold gradients, EMA empirical mean base, PCA subspace placement,
+Partial Virtual FC negative sampling, and spherical Center Loss control. GPU host or Kaggle."""
+
+import unittest
+
+import torch
+import torch.nn.functional as F
+
+import caarma.components  # noqa: F401
+from caarma.components.identity_diffusion import (
+    chunked_max_cos,
+    fit_subspace,
+    subspace_decode,
+    subspace_encode,
+)
+from caarma.registry import ConfigError, build
+from criterion.reparam_speaker_generator import exp_map, log_map, transport
+
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+SMALL = {"start_epoch": 1, "bank_size": 40, "classes_per_batch": 6, "samples_per_class": 2, "steps": 8, "hidden": 64}
+
+
+def weights(n=300, dim=192):
+    g = torch.Generator().manual_seed(0)
+    return torch.randn(dim, n, generator=g).to(DEVICE)
+
+
+class SafeManifoldGradientTest(unittest.TestCase):
+    def test_zero_tangent_has_finite_gradients(self):
+        base = F.normalize(torch.randn(16, 192, device=DEVICE, generator=torch.Generator(device=DEVICE).manual_seed(1)), dim=1)
+        x = base.clone().requires_grad_()
+        v = log_map(base, x)
+        v.pow(2).sum().backward()
+        self.assertTrue(torch.isfinite(v).all())
+        self.assertTrue(torch.isfinite(x.grad).all())
+
+        z = torch.zeros(16, 192, device=DEVICE, requires_grad=True)
+        out = exp_map(base, z)
+        out.sum().backward()
+        self.assertTrue(torch.isfinite(out).all())
+        self.assertTrue(torch.isfinite(z.grad).all())
+
+    def test_norm_preserving_positive_logit_identity(self):
+        g = torch.Generator(device=DEVICE).manual_seed(2)
+        mu = F.normalize(torch.randn(32, 192, device=DEVICE, generator=g), dim=1)
+        w_v = F.normalize(torch.randn(32, 192, device=DEVICE, generator=g), dim=1)
+        x = F.normalize(mu + 0.3 * torch.randn(32, 192, device=DEVICE, generator=g), dim=1)
+        v = log_map(mu, x)
+        x_tilde = exp_map(w_v, transport(v, mu, w_v))
+        torch.testing.assert_close((x_tilde * w_v).sum(1), (x * mu).sum(1), atol=1e-4, rtol=1e-4)
+
+
+class SubspacePlacementTest(unittest.TestCase):
+    def test_subspace_sign_alignment_and_decode_unit_norm(self):
+        real = F.normalize(weights(120, 192).t(), dim=1)  # N < D regime (like Vox1-10% / CUB-200)
+        sub1 = fit_subspace(real, 32)
+        sub2 = fit_subspace(F.normalize(real + 1e-3 * torch.randn_like(real), dim=1), 32, prev_basis=sub1["basis"])
+        dots = (sub1["basis"] * sub2["basis"]).sum(0)
+        self.assertTrue((dots > 0.5).all())
+        z = subspace_encode(real, sub1)
+        self.assertEqual(tuple(z.shape), (120, 32))
+        g = torch.Generator(device=DEVICE).manual_seed(9)
+        for mode in ("isotropic", "anisotropic"):
+            decoded = subspace_decode(torch.randn(64, 32, device=DEVICE, generator=g), sub1, g, residual_mode=mode)
+            torch.testing.assert_close(decoded.norm(dim=1), torch.ones(64, device=DEVICE), atol=1e-5, rtol=0.0)
+
+    def test_subspace_diffusion_and_gaussian_respect_goldilocks_and_checkpoint(self):
+        real_w = weights(300, 192)
+        real = F.normalize(real_w.t(), dim=1)
+        for identity in ("gaussian", "diffusion"):
+            gen = build(
+                "generator", "identity_diffusion",
+                {**SMALL, "identity": identity, "recordings": "residual", "subspace_dim": 32, "joint": False},
+                embedding_dim=192, num_speakers=300,
+            ).to(DEVICE)
+            gen.on_epoch_start(0, real_w)
+            self.assertIsNotNone(gen.subspace)
+            if identity == "diffusion":
+                gen.begin_batch(0, 0, 0)
+                loss = gen.auxiliary_loss(torch.randn(16, 192, device=DEVICE), torch.arange(16, device=DEVICE), real_w)
+                self.assertTrue(torch.isfinite(loss))
+            gen.on_epoch_start(1, real_w)
+            self.assertIsNotNone(gen.bank)
+            kept = gen.bank["z"]
+            near = chunked_max_cos(kept, real, block=64)
+            self.assertGreaterEqual(float(near.min()), gen.record["nearest_low"] - 1e-5)
+            self.assertLessEqual(float(near.max()), gen.record["nearest_high"] + 1e-5)
+            self.assertEqual(gen.record["subspace_dim"], 32)
+            again = build(
+                "generator", "identity_diffusion",
+                {**SMALL, "identity": identity, "recordings": "residual", "subspace_dim": 32, "joint": False},
+                embedding_dim=192, num_speakers=300,
+            ).to(DEVICE)
+            again.restore_checkpoint_state(gen.checkpoint_state(), DEVICE)
+            torch.testing.assert_close(again.subspace["basis"], gen.subspace["basis"])
+            torch.testing.assert_close(again.bank["z"], gen.bank["z"])
+
+    def test_invalid_geovirt_params_rejected(self):
+        for bad in (
+            {"subspace_dim": -1},
+            {"subspace_dim": 192},
+            {"identity": "coordinate", "subspace_dim": 32},
+            {"subspace_residual": "magic"},
+            {"residual_base": "ema_mean", "recordings": "distribution"},
+            {"use_identity_offset": False, "recordings": "distribution"},
+            {"ema_momentum": 1.0},
+            {"neg_classes_per_batch": -5},
+        ):
+            with self.assertRaises(ConfigError):
+                build("generator", "identity_diffusion", {**SMALL, **bad}, embedding_dim=192, num_speakers=300)
+
+
+class EmaMeanAndPartialFCTest(unittest.TestCase):
+    def setUp(self):
+        self.w = weights(300, 192)
+        self.directions = F.normalize(self.w.t(), dim=1)
+        g = torch.Generator().manual_seed(11)
+        labels = torch.arange(300, device=DEVICE).repeat_interleave(6)
+        units = F.normalize(self.directions[labels] + 0.08 * torch.randn(1800, 192, generator=g).to(DEVICE), dim=1)
+        self.units, self.all_labels = units, labels
+        rows = torch.arange(0, 300, 6, device=DEVICE)
+        self.x, self.labels = units[rows] * 2.0, labels[rows]
+
+    def test_ema_mean_grad_reaches_x_only_and_updates_on_main_step(self):
+        gen = build(
+            "generator", "identity_diffusion",
+            {**SMALL, "identity": "gaussian", "recordings": "residual", "residual_base": "ema_mean",
+             "use_identity_offset": False, "neg_classes_per_batch": 14},
+            embedding_dim=192, num_speakers=300,
+        ).to(DEVICE)
+        state, _ = gen.fit(self.units, self.all_labels, self.directions)
+        empty = gen.empty_state(192, 300, DEVICE)
+        self.assertEqual(sorted(state), sorted(empty))
+        gen.load_state(state)
+        gen.on_epoch_start(1, self.w)
+
+        before_means = gen.ema_means.clone()
+        x = self.x.clone().requires_grad_()
+        w = self.w.clone().requires_grad_()
+        gen.begin_batch(1, 0, 0)
+        with torch.no_grad():
+            _ = gen.generate(x, self.labels, w)
+        gen.end_batch(main_update=False)
+        torch.testing.assert_close(gen.ema_means, before_means)  # critic-only step never mutates EMA
+
+        gen.begin_batch(1, 0, 0)
+        out = gen.generate(x, self.labels, w)
+        # Partial Virtual FC: 6 positive + 14 negative = 20 columns; labels index 0..5
+        self.assertEqual(out.class_weights.shape, (192, 20))
+        self.assertEqual(int(out.labels.max()), 5)
+        loss = build("loss", "am_softmax", {}, embedding_dim=192, num_speakers=300).to(DEVICE)
+        real_l, syn_l, _ = loss.shared(x, self.labels, out)
+        syn_l.backward()
+        self.assertTrue(x.grad is not None and float(x.grad.abs().sum()) > 0)
+        self.assertIsNone(w.grad)  # EMA base is detached from classifier weights W
+
+        gen.end_batch(main_update=True)
+        self.assertFalse(torch.allclose(gen.ema_means, before_means))  # main update advances EMA
+
+
+class CenterLossControlTest(unittest.TestCase):
+    def test_inactive_before_start_epoch_and_contracts_after(self):
+        ctrl = build("structure", "center_loss", {"weight": 0.1, "start_epoch": 2},
+                     num_speakers=30, embedding_dim=192).to(DEVICE)
+        x = torch.randn(16, 192, device=DEVICE, requires_grad=True)
+        y = torch.arange(16, device=DEVICE)
+        ctrl.set_epoch(1)
+        l0 = ctrl(x, y)
+        self.assertEqual(float(l0), 0.0)
+        self.assertTrue(ctrl.seen[y].all())
+
+        ctrl.set_epoch(2)
+        x2 = torch.randn(16, 192, device=DEVICE, requires_grad=True)
+        l1 = ctrl(x2, y)
+        self.assertGreater(float(l1), 0.0)
+        l1.backward()
+        self.assertTrue(torch.isfinite(x2.grad).all() and float(x2.grad.abs().sum()) > 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

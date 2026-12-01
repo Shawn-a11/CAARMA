@@ -52,17 +52,20 @@ def project(base, v):
 
 
 def log_map(base, y):
-    """Sphere log map at base of the unit vectors y: tangent vector of length angle(base, y)."""
+    """Sphere log map at base of the unit vectors y: tangent vector of length angle(base, y).
+
+    Uses a smooth norm sqrt(||t||^2 + eps^2) so backward stays finite even when y == base (||t|| == 0).
+    """
     c = (y * base).sum(1, keepdim=True)
     t = y - c * base
-    n = t.norm(dim=1, keepdim=True)
-    return t * (torch.atan2(n, c) / n.clamp(min=EPS))
+    n = torch.sqrt((t * t).sum(1, keepdim=True) + EPS * EPS)
+    return t * (torch.atan2(n, c) / n)
 
 
 def exp_map(base, v):
-    """Sphere exp map at base of the tangent vectors v."""
-    n = v.norm(dim=1, keepdim=True)
-    return torch.cos(n) * base + torch.sin(n) * (v / n.clamp(min=EPS))
+    """Sphere exp map at base of the tangent vectors v (smooth norm at v == 0 for finite gradients)."""
+    n = torch.sqrt((v * v).sum(1, keepdim=True) + EPS * EPS)
+    return torch.cos(n) * base + torch.sin(n) * (v / n)
 
 
 def transport(v, p, q):

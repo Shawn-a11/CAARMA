@@ -1,0 +1,4 @@
+# GeoVirt Module B (pure tangent transport): remove frozen virtual-class identity offset delta_c.
+base: geovirt_ema_mean.yaml
+name: geovirt_pure_tangent
+generator: {params: {use_identity_offset: false}}

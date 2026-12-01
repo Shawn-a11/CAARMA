@@ -1,0 +1,4 @@
+# GeoVirt (Subspace-Diffusion): top-32 PCA subspace MLP denoiser (stop-grad) + PPCA residual + EMA Riemannian transport.
+base: geovirt_subspace_gaussian.yaml
+name: geovirt_subspace_diffusion
+generator: {params: {identity: diffusion}}

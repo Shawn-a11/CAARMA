@@ -1,0 +1,6 @@
+# Reviewer-proofing control: pure spherical radial contraction toward EMA empirical mean mu_y (no virtual classes).
+base: no_synthetic.yaml
+name: center_loss_control
+structure:
+  name: center_loss
+  params: {weight: 0.1, start_epoch: 16}

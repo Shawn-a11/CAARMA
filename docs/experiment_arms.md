@@ -52,6 +52,18 @@ Parent: `joint_diffusion` (the main run, as decided: joint training, diffusion i
 | `redimnet2_head` | `redimnet2_lora` | Frozen, plus a trainable linear output head (identity at step 0, kept at inference). A frozen encoder without a head cannot change its EER. |
 | `*_pacmap_diffusion` | the matching control | The joint framework on each encoder mode. |
 
+## E. GeoVirt modules & controls (ICML 2027 blueprint, `docs/geovirt_icml2027_blueprint.md`)
+
+| Arm | Parent | Change | Question |
+|---|---|---|---|
+| `center_loss_control` | `no_synthetic` | `structure: center_loss` (EMA $\mu_y$ contraction from epoch 16, no virtual classes) | Separates pure radial intra-class contraction from virtual-class neighborhood competition. |
+| `geovirt_ema_mean` | `r2_borrowed` | `residual_base: ema_mean` | Online EMA empirical mean $\mu_y$ vs classifier weight $W_y$ minus frozen offset. |
+| `geovirt_pure_tangent` | `geovirt_ema_mean` | `use_identity_offset: false` | Pure norm-preserving Riemannian parallel transport ($\langle\tilde x_i, w_{\tilde c}\rangle = \langle x_i, \mu_{y_i}\rangle$). |
+| `geovirt_subspace_gaussian` | `geovirt_pure_tangent` | `subspace_dim: 32` | Low-rank PCA top-32 subspace + PPCA isotropic residual placement (safe when $N < D$). |
+| `geovirt_subspace_diffusion` | `geovirt_subspace_gaussian` | `identity: diffusion` | Top-32 PCA subspace MLP denoiser (stop-grad) vs Subspace-Gaussian control. |
+| `geovirt_detached` | `geovirt_subspace_gaussian` | `borrow_gradient: false` | Cuts the encoder gradient through parallel transport. |
+| `geovirt_partial_fc_10k` | `geovirt_subspace_gaussian` | `bank_size: 10000`, `neg_classes_per_batch: 1024` | Partial Virtual FC negative sampling for scaling persistent virtual libraries. |
+
 ## What the switches do not settle
 
 - **What "joint" means once recordings are not made by diffusion.** `joint_borrowed` and `joint_borrowed_denoiser` are the two readings we can think of; Massa may mean something else.

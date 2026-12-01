@@ -44,6 +44,14 @@ ARMS = {
                                                            "synthetic.shared_start_epoch"}),
     "redimnet2_full_pacmap_diffusion": ("redimnet2_lora_pacmap_diffusion", {E + "mode"}),
     "redimnet2_head_pacmap_diffusion": ("redimnet2_lora_pacmap_diffusion", {E + "mode", E + "output_head"}),
+    # E. GeoVirt modules and reviewer-proofing controls
+    "center_loss_control": ("no_synthetic", {"structure"}),
+    "geovirt_ema_mean": ("r2_borrowed", {G + "residual_base"}),
+    "geovirt_pure_tangent": ("geovirt_ema_mean", {G + "use_identity_offset"}),
+    "geovirt_subspace_gaussian": ("geovirt_pure_tangent", {G + "subspace_dim"}),
+    "geovirt_subspace_diffusion": ("geovirt_subspace_gaussian", {G + "identity"}),
+    "geovirt_detached": ("geovirt_subspace_gaussian", {G + "borrow_gradient"}),
+    "geovirt_partial_fc_10k": ("geovirt_subspace_gaussian", {G + "bank_size", G + "neg_classes_per_batch"}),
 }
 
 
