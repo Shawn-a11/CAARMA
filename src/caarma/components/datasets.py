@@ -45,16 +45,42 @@ class ManifestAudio:
         from functions.dataset import Train_Dataset
         return Train_Dataset(data.train_manifest, self.p.crop_seconds, do_augmentation=False, augmentation=None)  # type: ignore[arg-type]
 
-    def datamodule(self, data):
+    def datamodule(self, data, seed: int | None = None):
+        import random
+
         from pytorch_lightning import LightningDataModule
 
         component = self
 
         class Module(LightningDataModule):
             def train_dataloader(self):
-                return DataLoader(component.train_dataset(data), shuffle=component.p.shuffle,
-                                  num_workers=data.num_workers, batch_size=data.batch_size, pin_memory=True,
-                                  drop_last=False)
+                dataset = component.train_dataset(data)
+                epoch = int(getattr(self.trainer, "current_epoch", 0)) if self.trainer is not None else 0
+                generator = None
+                worker_init = None
+                if seed is not None:
+                    epoch_seed = int(seed) + epoch * 100_003
+                    generator = torch.Generator()
+                    generator.manual_seed(epoch_seed)
+
+                    def _seed_worker(worker_id: int, base: int = epoch_seed) -> None:
+                        s = (base + worker_id * 1_009) % (2**32)
+                        random.seed(s)
+                        np.random.seed(s)
+                        torch.manual_seed(s)
+
+                    worker_init = _seed_worker
+
+                return DataLoader(
+                    dataset,
+                    shuffle=component.p.shuffle,
+                    num_workers=data.num_workers,
+                    batch_size=data.batch_size,
+                    pin_memory=True,
+                    drop_last=False,
+                    generator=generator,
+                    worker_init_fn=worker_init,
+                )
 
             def val_dataloader(self):
                 from functions.dataset import Evaluation_Dataset

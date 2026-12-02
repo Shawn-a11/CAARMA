@@ -20,7 +20,7 @@ import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Literal, Optional, Union
 
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
@@ -165,6 +165,8 @@ class ExperimentConfig(_StrictConfigModel):
     optim: OptimConfig = Field(default_factory=OptimConfig)
     compute: ComputeConfig = Field(default_factory=ComputeConfig)
     init_checkpoint: Optional[StrictStrVal] = Field(default=None, json_schema_extra=_no_hash())
+    resume_checkpoint: Optional[StrictStrVal] = Field(default=None, json_schema_extra=_no_hash())
+    resume_mode: Literal["exact", "branch"] = Field(default="exact", json_schema_extra=_no_hash())
     notes: StrictStrVal = Field(default="", json_schema_extra=_no_hash())
 
     @model_validator(mode="after")

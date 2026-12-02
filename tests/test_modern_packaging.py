@@ -279,6 +279,96 @@ class ModernPackagingTest(unittest.TestCase):
 
             _REGISTRY["structure"].pop("_test_pydantic_plain", None)
 
+    def test_resume_fields_preserve_run_hash_and_euclidean_arm_validates(self) -> None:
+        base_cfg = load_config(ROOT / "configs/experiments/geovirt_subspace_gaussian.yaml", validate_components=True)
+        resumed_cfg = load_config(
+            ROOT / "configs/experiments/geovirt_subspace_gaussian.yaml",
+            validate_components=True,
+            overrides=["resume_checkpoint=/tmp/before_ep16.ckpt", "resume_mode=branch"],
+        )
+        self.assertEqual(run_hash(base_cfg), run_hash(resumed_cfg))
+
+        euc_cfg = load_config(ROOT / "configs/experiments/geovirt_euclidean.yaml", validate_components=True)
+        self.assertEqual(euc_cfg.generator.params["transport_mode"], "euclidean")
+        self.assertNotEqual(run_hash(euc_cfg), run_hash(base_cfg))
+
+        bad_euc = self.write(
+            "bad_euc.yaml",
+            """
+            base: base.yaml
+            name: bad_euc
+            generator:
+              name: identity_diffusion
+              params: {recordings: diffusion, transport_mode: euclidean}
+            """,
+        )
+        with self.assertRaisesRegex(ConfigError, "transport_mode"):
+            load_config(bad_euc, validate_components=True)
+
+    def test_global_threshold_frr_breakdown_locks_to_single_threshold(self) -> None:
+        from caarma.metrics import breakdown_frr_at_threshold
+
+        # Target trials only: 2 same-video (scores 0.85, 0.90), 2 cross-video (scores 0.30, 0.60),
+        # plus 1 impostor trial. Global threshold tau = 0.50 must apply uniformly to every subset.
+        trials = [
+            ("1", "id10270/vidA/00001.wav", "id10270/vidA/00002.wav"),
+            ("1", "id10270/vidA/00001.wav", "id10270/vidA/00003.wav"),
+            ("1", "id10270/vidA/00001.wav", "id10270/vidB/00001.wav"),
+            ("1", "id10270/vidA/00001.wav", "id10270/vidC/00001.wav"),
+            ("0", "id10270/vidA/00001.wav", "id10271/vidX/00001.wav"),
+        ]
+        scores = [0.85, 0.90, 0.30, 0.60, 0.10]
+        durations = {
+            "id10270/vidA/00001.wav": 5.0,
+            "id10270/vidA/00002.wav": 5.0,
+            "id10270/vidA/00003.wav": 2.5,
+            "id10270/vidB/00001.wav": 3.2,
+            "id10270/vidC/00001.wav": 6.0,
+            "id10271/vidX/00001.wav": 5.0,
+        }
+        out = breakdown_frr_at_threshold(trials, scores, threshold=0.50, durations_sec=durations)
+        self.assertEqual(out["threshold"], 0.50)
+        self.assertAlmostEqual(out["overall_frr"], 0.25)
+        self.assertAlmostEqual(out["same_video_frr"], 0.0)
+        self.assertAlmostEqual(out["cross_video_frr"], 0.5)
+        self.assertAlmostEqual(out["short_lt4s_frr"], 0.5)  # 1 miss (vidB 0.30) out of 2 short target pairs
+
+    def test_subset_manifest_zero_overlap_and_warmup_scaling(self) -> None:
+        from tools.build_vox1_subset_manifest import (
+            build_subset_manifest,
+            recommend_warmup_steps,
+            select_speakers,
+        )
+
+        dev_root = self.dir / "vox1_dev_wav"
+        for i in range(10):
+            d = dev_root / f"id100{i:02d}" / "vid0"
+            d.mkdir(parents=True)
+            (d / "00001.wav").write_bytes(b"RIFF")
+            (d / "00002.wav").write_bytes(b"RIFF")
+        trial_path = self.dir / "veri_test2.txt"
+        trial_path.write_text(
+            "1 id10270/a/00001.wav id10270/b/00002.wav\n"
+            "0 id10270/a/00001.wav id10271/c/00001.wav\n"
+        )
+        out_csv = self.dir / "subset.csv"
+        summary = build_subset_manifest(
+            dev_root, trial_path, out_csv, num_speakers=6, seed=42, global_batch_size=4
+        )
+        self.assertEqual(summary["selected_speakers"], 6)
+        self.assertEqual(summary["utterances"], 12)
+        self.assertEqual(summary["overlap_count"], 0)
+        self.assertTrue(out_csv.is_file())
+
+        # Leakage must raise immediately
+        with self.assertRaisesRegex(ValueError, "DATA LEAKAGE"):
+            select_speakers(["id10001", "id10270"], num_speakers=2, seed=42, forbidden_speakers={"id10270"})
+
+        # 300-speaker warmup scaling: ~37,000 utterances, batch 200 -> 185 steps/epoch -> ~500 warmup steps
+        steps, warmup = recommend_warmup_steps(37000, global_batch_size=200)
+        self.assertEqual(steps, 185)
+        self.assertEqual(warmup, 500)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,13 +27,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
-import os
 import random
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 import numpy as np
 import torch
@@ -45,8 +43,9 @@ from torchvision import models, transforms
 
 # Reuse production GeoVirt geometry if running inside the CAARMA repo; self-contained fallback for standalone Kaggle upload.
 ROOT = Path(__file__).resolve().parents[1]
-if (ROOT / "caarma").is_dir():
-    sys.path.insert(0, str(ROOT))
+for _p in (ROOT / "src", ROOT):
+    if (_p / "caarma").is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 EPS = 1e-7
 
@@ -179,25 +178,54 @@ def load_cub200(root: Path) -> Tuple[List[Tuple[Path, int]], List[Tuple[Path, in
 
 
 def load_cars196(root: Path) -> Tuple[List[Tuple[Path, int]], List[Tuple[Path, int]], int]:
-    """Standard zero-shot split: classes 1..98 train (labels 0..97), classes 99..196 unseen test."""
-    from scipy.io import loadmat
+    """Standard zero-shot open-set split: classes 1..98 train (labels 0..97), classes 99..196 unseen test.
 
+    Always reads from a local mounted directory (never triggers the broken Stanford web download).
+    Supports both official ``cars_annos.mat`` layout and Kaggle folder layouts (``car_data/car_data/{train,test}``).
+    """
     annos = root / "cars_annos.mat"
     if not annos.is_file() and (root / "devkit" / "cars_annos.mat").is_file():
         annos = root / "devkit" / "cars_annos.mat"
-    if not annos.is_file():
-        raise FileNotFoundError(f"Expected cars_annos.mat under {root} (or {root}/devkit)")
-    mat = loadmat(str(annos))["annotations"][0]
-    train_items, test_items = [], []
-    for entry in mat:
-        rel = str(entry[0][0])
-        cls = int(entry[5][0][0])  # 1..196
-        path = root / rel
-        if cls <= 98:
-            train_items.append((path, cls - 1))
-        else:
-            test_items.append((path, cls - 99))
-    return train_items, test_items, 98
+    if annos.is_file():
+        from scipy.io import loadmat
+
+        mat = loadmat(str(annos))["annotations"][0]
+        train_items, test_items = [], []
+        for entry in mat:
+            rel = str(entry[0][0])
+            cls = int(entry[5][0][0])  # 1..196
+            path = root / rel
+            if cls <= 98:
+                train_items.append((path, cls - 1))
+            else:
+                test_items.append((path, cls - 99))
+        return train_items, test_items, 98
+
+    # Fallback for Kaggle Stanford Cars mirrors unpacked as train/<class_name> + test/<class_name>
+    base = root / "car_data" / "car_data" if (root / "car_data" / "car_data").is_dir() else root
+    if (base / "train").is_dir() and (base / "test").is_dir():
+        class_names = sorted({d.name for d in (base / "train").iterdir() if d.is_dir()})
+        if len(class_names) != 196:
+            raise FileNotFoundError(f"Expected 196 class folders under {base}/train, found {len(class_names)}")
+        train_items, test_items = [], []
+        for c_idx, cname in enumerate(class_names):
+            for split in ("train", "test"):
+                cdir = base / split / cname
+                if not cdir.is_dir():
+                    continue
+                for p in sorted(cdir.iterdir()):
+                    if p.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+                        continue
+                    if c_idx < 98:
+                        train_items.append((p, c_idx))
+                    else:
+                        test_items.append((p, c_idx - 98))
+        return train_items, test_items, 98
+
+    raise FileNotFoundError(
+        f"Expected cars_annos.mat or car_data/{{train,test}} under {root}. "
+        "Mount a local/Kaggle Stanford Cars dataset rather than using torchvision download."
+    )
 
 
 # ------------------------------------------------------------------ Model & AM-Softmax

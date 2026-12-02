@@ -51,6 +51,7 @@ ARMS = {
     "geovirt_subspace_gaussian": ("geovirt_pure_tangent", {G + "subspace_dim"}),
     "geovirt_subspace_diffusion": ("geovirt_subspace_gaussian", {G + "identity"}),
     "geovirt_detached": ("geovirt_subspace_gaussian", {G + "borrow_gradient"}),
+    "geovirt_euclidean": ("geovirt_subspace_gaussian", {G + "transport_mode"}),
     "geovirt_partial_fc_10k": ("geovirt_subspace_gaussian", {G + "bank_size", G + "neg_classes_per_batch",
                                                              G + "mutual_crowding"}),
 }

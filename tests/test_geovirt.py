@@ -5,6 +5,7 @@ import unittest
 
 import torch
 import torch.nn.functional as F
+from criterion.reparam_speaker_generator import exp_map, log_map, transport
 
 import caarma.components  # noqa: F401
 from caarma.components.identity_diffusion import (
@@ -14,7 +15,6 @@ from caarma.components.identity_diffusion import (
     subspace_encode,
 )
 from caarma.registry import ConfigError, build
-from criterion.reparam_speaker_generator import exp_map, log_map, transport
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 SMALL = {"start_epoch": 1, "bank_size": 40, "classes_per_batch": 6, "samples_per_class": 2, "steps": 8, "hidden": 64}
@@ -174,17 +174,75 @@ class EmaMeanAndPartialFCTest(unittest.TestCase):
         gen.end_batch(main_update=True)
         self.assertFalse(torch.allclose(gen.ema_means, before_means))  # main update advances EMA
 
+    def test_euclidean_transport_collapses_variance_and_keeps_grad(self):
+        real_w = weights(60, 192)
+        real_dirs = F.normalize(real_w.t(), dim=1)
+        g = torch.Generator(device=DEVICE).manual_seed(7)
+        labels = torch.arange(60, device=DEVICE).repeat_interleave(6)
+        units = F.normalize(real_dirs[labels] + 0.55 * torch.randn(len(labels), 192, device=DEVICE, generator=g), dim=1)
+
+        gen_euc = build(
+            "generator", "identity_diffusion",
+            {**SMALL, "identity": "gaussian", "recordings": "residual", "residual_base": "ema_mean",
+             "use_identity_offset": False, "transport_mode": "euclidean", "subspace_dim": 32, "joint": False},
+            embedding_dim=192, num_speakers=60,
+        ).to(DEVICE)
+        state, _ = gen_euc.fit(units, labels, real_dirs)
+        gen_euc.load_state(state)
+        gen_euc.on_epoch_start(1, real_w)
+        self.assertEqual(gen_euc.subspace["basis"].shape[1], 15)  # adaptive k = min(32, 60 // 4) = 15
+
+        x = units[:24].clone().detach().requires_grad_()
+        y = labels[:24]
+        gen_euc.begin_batch(1, 0, 0)
+        batch = gen_euc.generate(x, y, real_w)
+        metrics = gen_euc.batch_metrics()
+        self.assertIsNotNone(metrics)
+        # Proposition 1: Euclidean shift strictly inflates intra-class cosine relative to real intra-class cosine
+        self.assertGreater(metrics["syn_intraclass_cos_med"], metrics["real_intraclass_cos_med"] + 0.02)
+        loss = (batch.embeddings * batch.class_weights[:, batch.labels].t()).sum()
+        loss.backward()
+        self.assertTrue(x.grad is not None and torch.isfinite(x.grad).all() and float(x.grad.abs().sum()) > 0)
+        summary = gen_euc.epoch_summary()
+        self.assertEqual(summary["transport_mode"], "euclidean")
+
 
 class CenterLossControlTest(unittest.TestCase):
-    def test_inactive_before_start_epoch_and_contracts_after(self):
+    def test_inactive_before_start_epoch_and_ep16_fit_matches_geovirt(self):
+        real_w = weights(30, 192)
+        real_dirs = F.normalize(real_w.t(), dim=1)
+        g = torch.Generator(device=DEVICE).manual_seed(11)
+        labels = torch.arange(30, device=DEVICE).repeat_interleave(4)
+        units = F.normalize(real_dirs[labels] + 0.3 * torch.randn(len(labels), 192, device=DEVICE, generator=g), dim=1)
+
         ctrl = build("structure", "center_loss", {"weight": 0.1, "start_epoch": 2},
                      num_speakers=30, embedding_dim=192).to(DEVICE)
+        gen = build(
+            "generator", "identity_diffusion",
+            {**SMALL, "identity": "gaussian", "recordings": "residual", "residual_base": "ema_mean", "joint": False},
+            embedding_dim=192, num_speakers=30,
+        ).to(DEVICE)
+
+        # Before start_epoch: strictly zero loss AND zero mutation of EMA buffers (bit-identical to B0)
         x = torch.randn(16, 192, device=DEVICE, requires_grad=True)
         y = torch.arange(16, device=DEVICE)
         ctrl.set_epoch(1)
         l0 = ctrl(x, y)
         self.assertEqual(float(l0), 0.0)
-        self.assertTrue(ctrl.seen[y].all())
+        self.assertFalse(bool(ctrl.seen.any()))
+
+        # At start_epoch: exact fit() produces bit-identical speaker means to GeoVirt
+        c_state, _ = ctrl.fit(units, labels, real_dirs)
+        g_state, _ = gen.fit(units, labels, real_dirs)
+        torch.testing.assert_close(c_state["means"], g_state["means"], atol=1e-6, rtol=0.0)
+        ctrl.load_state(c_state)
+        self.assertTrue(ctrl.seen.all())
+
+        # Checkpoint save / restore round-trip
+        ctrl2 = build("structure", "center_loss", {"weight": 0.1, "start_epoch": 2},
+                      num_speakers=30, embedding_dim=192).to(DEVICE)
+        ctrl2.restore_checkpoint_state(ctrl.checkpoint_state(), DEVICE)
+        torch.testing.assert_close(ctrl2.means, ctrl.means)
 
         ctrl.set_epoch(2)
         x2 = torch.randn(16, 192, device=DEVICE, requires_grad=True)

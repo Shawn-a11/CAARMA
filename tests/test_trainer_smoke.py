@@ -8,7 +8,6 @@ generator state, and the refusal to rerun a finished hash.
 """
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +61,7 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
     def test_full_path(self):
         from pytorch_lightning import Trainer, seed_everything
         from pytorch_lightning.callbacks import ModelCheckpoint
+
         from caarma.config import load_config
         from caarma.train import CaarmaTask
 
@@ -101,6 +101,7 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         new speakers enter the shared softmax, and the PaCMAP structure loss takes neighbours from its bank."""
         import torch.nn.functional as F
         from pytorch_lightning import Trainer
+
         from caarma.config import load_config
         from caarma.registry import ConfigError
         from caarma.train import CaarmaTask
@@ -135,7 +136,7 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
 
         self.assertGreater(float(metrics["structure_loss"]), 0.0)
         self.assertTrue(any(not torch.equal(a, b.detach().cpu()) for a, b in
-                            zip([v.cpu() for v in head_before], task.structure.head.parameters())), "map head did not train")
+                            zip([v.cpu() for v in head_before], task.structure.head.parameters(), strict=False)), "map head did not train")
         self.assertEqual(int(task.structure.filled.min()), 2)                 # every speaker's bank is full
         path.write_text(text.replace(old, new).replace("shared_softmax: true", "shared_softmax: false"))
         with self.assertRaisesRegex(ConfigError, "shared_softmax"):
@@ -143,6 +144,7 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
 
     def short_fit(self, name, text):
         from pytorch_lightning import Trainer, seed_everything
+
         from caarma.config import load_config
         from caarma.train import CaarmaTask
 
@@ -161,8 +163,8 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
                           enable_progress_bar=False)
         trainer.fit(task, datamodule=task.data_component.datamodule(config.data))
         after = {key: value.cpu() for key, value in task.state_dict().items()}
-        moved = lambda prefix: any(key.startswith(prefix) and not torch.equal(before[key], after[key])
-                                   for key in before)
+        def moved(prefix):
+            return any(key.startswith(prefix) and not torch.equal(before[key], after[key]) for key in before)
         return task, trainer.callback_metrics, moved
 
     def swap(self, text, old, new):
@@ -200,6 +202,73 @@ output: {{run_root: {root / 'runs'}, save_top_k: 1}}
         self.assertTrue(moved("critic.bridge.") and moved("critic.net.") and moved("encoder."))
         self.assertFalse(moved("critic.teacher."), "the frozen teacher changed")
         self.assertFalse(task.critic.teacher.net.training)
+
+    def test_full_resume_continuous_2ep_vs_1plus1_parity(self):
+        """Continuous 2 epochs vs 1 epoch + checkpoint save + Full Resume epoch 2 must align in fp32."""
+        from pytorch_lightning import Trainer, seed_everything
+        from pytorch_lightning.callbacks import ModelCheckpoint
+
+        from caarma.config import load_config
+        from caarma.train import CaarmaTask, average_checkpoints
+
+        text = self.swap((self.root / "exp.yaml").read_text(),
+                         "generator: {name: distribution, params: {noise: residual, fit_epoch: 1, seed: 3}}",
+                         "generator: {name: none}")
+        text = self.swap(text, "shared_softmax: true, shared_start_epoch: 1", "shared_softmax: false")
+        text = self.swap(text, 'precision: "16-mixed"', 'precision: "32-true"')
+        path = self.root / "resume_parity.yaml"
+        path.write_text(text)
+        config = load_config(path, validate_components=True)
+        trials = np.loadtxt(config.data.trial_path, str)
+
+        # 1) Continuous 2 epochs
+        seed_everything(42, workers=True)
+        task_cont = CaarmaTask(config, 6, trials=trials)
+        dm_cont = task_cont.data_component.datamodule(config.data, seed=42)
+        t_cont = Trainer(
+            accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, limit_val_batches=0,
+            logger=False, enable_checkpointing=False, num_sanity_val_steps=0, precision="32-true",
+            reload_dataloaders_every_n_epochs=1, deterministic="warn", benchmark=False, enable_progress_bar=False,
+        )
+        t_cont.fit(task_cont, datamodule=dm_cont)
+
+        # 2) Run 1 epoch + save full checkpoint -> resume for epoch 2
+        ckpt_dir = self.root / "resume_ckpts"
+        seed_everything(42, workers=True)
+        task_p1 = CaarmaTask(config, 6, trials=trials)
+        dm_p1 = task_p1.data_component.datamodule(config.data, seed=42)
+        cb = ModelCheckpoint(dirpath=str(ckpt_dir), save_last=True, every_n_epochs=1)
+        t_p1 = Trainer(
+            accelerator="gpu", devices=1, max_epochs=1, limit_train_batches=3, limit_val_batches=0,
+            logger=False, callbacks=[cb], enable_checkpointing=True, num_sanity_val_steps=0, precision="32-true",
+            reload_dataloaders_every_n_epochs=1, deterministic="warn", benchmark=False, enable_progress_bar=False,
+        )
+        t_p1.fit(task_p1, datamodule=dm_p1)
+        last_ckpt = ckpt_dir / "last.ckpt"
+        self.assertTrue(last_ckpt.is_file())
+
+        # Perturb global RNG before resuming to prove checkpoint RNG state is truly restored
+        seed_everything(999, workers=True)
+        task_p2 = CaarmaTask(config, 6, trials=trials)
+        dm_p2 = task_p2.data_component.datamodule(config.data, seed=42)
+        t_p2 = Trainer(
+            accelerator="gpu", devices=1, max_epochs=2, limit_train_batches=3, limit_val_batches=0,
+            logger=False, enable_checkpointing=False, num_sanity_val_steps=0, precision="32-true",
+            reload_dataloaders_every_n_epochs=1, deterministic="warn", benchmark=False, enable_progress_bar=False,
+        )
+        t_p2.fit(task_p2, datamodule=dm_p2, ckpt_path=str(last_ckpt))
+
+        self.assertEqual(int(task_cont.main_update_count.item()), int(task_p2.main_update_count.item()))
+        for key, ref in task_cont.state_dict().items():
+            got = task_p2.state_dict()[key]
+            if torch.is_tensor(ref) and ref.is_floating_point():
+                torch.testing.assert_close(got.cpu(), ref.cpu(), atol=1e-5, rtol=1e-5, msg=f"resume drift in {key}")
+
+        # 3) SWA average_checkpoints smoke check
+        swa_out = ckpt_dir / "swa.ckpt"
+        payload = average_checkpoints([last_ckpt, last_ckpt], swa_out)
+        self.assertTrue(swa_out.is_file())
+        self.assertIn("state_dict", payload)
 
 
 if __name__ == "__main__":

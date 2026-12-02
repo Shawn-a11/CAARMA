@@ -287,8 +287,10 @@ class SphericalCenterLoss(StructureLoss):
         if num_speakers < 2:
             raise ValueError("structure/center_loss needs num_speakers >= 2")
         self.p = params
+        self.fit_epoch: int | None = int(params.start_epoch)
         self.epoch = 0
-        self._stats = None
+        self._stats: dict[str, float] | None = None
+        self._fitted = False
         self.register_buffer("means", torch.zeros(int(num_speakers), int(embedding_dim)))
         self.register_buffer("seen", torch.zeros(int(num_speakers), dtype=torch.bool))
 
@@ -297,6 +299,45 @@ class SphericalCenterLoss(StructureLoss):
 
     def stats(self):
         return self._stats
+
+    # ---------------------------------------------------------------- exact ep-16 fit() parity with GeoVirt
+    @torch.no_grad()
+    def fit(self, units: torch.Tensor, labels: torch.Tensor, class_directions: torch.Tensor):
+        with torch.autocast(device_type=units.device.type, enabled=False):
+            u = torch.nn.functional.normalize(units.float(), dim=1)
+            num_spk, dim = class_directions.shape
+            means = torch.nn.functional.normalize(class_directions.detach().float(), dim=1).clone()
+            uniq, inv = labels.long().unique(return_inverse=True)
+            sums = torch.zeros(len(uniq), dim, device=u.device, dtype=torch.float32)
+            sums.index_add_(0, inv, u)
+            means[uniq] = torch.nn.functional.normalize(sums, dim=1)
+            seen = torch.zeros(num_spk, dtype=torch.bool, device=u.device)
+            seen[uniq] = True
+            return {"means": means.contiguous(), "seen": seen.contiguous()}, {"fitted_speakers": int(len(uniq))}
+
+    def empty_state(self, dim: int, num_speakers: int, device):
+        return {
+            "means": torch.zeros(num_speakers, dim, device=device),
+            "seen": torch.zeros(num_speakers, dtype=torch.bool, device=device),
+        }
+
+    def load_state(self, state: dict) -> None:
+        if not torch.isfinite(state["means"]).all():
+            raise RuntimeError("structure/center_loss: non-finite speaker means")
+        self.means.copy_(torch.nn.functional.normalize(state["means"].detach().float(), dim=1).to(self.means.device, self.means.dtype))
+        self.seen.copy_(state["seen"].to(self.seen.device, dtype=torch.bool))
+        self._fitted = True
+
+    def state_tensors(self):
+        if not self._fitted and not bool(self.seen.any()):
+            return None
+        return {"means": self.means.detach().cpu(), "seen": self.seen.detach().cpu()}
+
+    def checkpoint_state(self):
+        return self.state_tensors()
+
+    def restore_checkpoint_state(self, state: dict, device) -> None:
+        self.load_state({k: v.to(device) for k, v in state.items()})
 
     @torch.no_grad()
     def _update(self, units, labels):
@@ -328,6 +369,8 @@ class SphericalCenterLoss(StructureLoss):
             else:
                 loss = units.new_zeros(())
                 self._stats = {"mean_cos": 0.0, "active_share": 0.0}
-            if self.training:
+            # Only update EMA means once active (or during unit tests when start_epoch == 0), so pre-start_epoch
+            # state never drifts from B0 before the exact ep-16 fit().
+            if self.training and self.epoch >= p.start_epoch:
                 self._update(units, labels)
             return loss

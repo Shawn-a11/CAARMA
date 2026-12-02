@@ -215,6 +215,7 @@ class IdentityDiffusionParamsSchema(_StrictModel):
     residual_base: Literal["classifier_weight", "ema_mean"] = "classifier_weight"
     ema_momentum: StrictFloatVal = 0.9
     use_identity_offset: StrictBoolVal = True
+    transport_mode: Literal["riemannian", "euclidean"] = "riemannian"
     steps: StrictIntVal = 100
     hidden: StrictIntVal = 512
     seed: StrictIntVal = 42
@@ -230,6 +231,8 @@ class IdentityDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "ema_momentum must lie in [0, 1)")
         if not self.use_identity_offset and self.recordings != "residual":
             raise ValueError(where + "use_identity_offset: false only applies to recordings: residual")
+        if self.transport_mode == "euclidean" and self.recordings != "residual":
+            raise ValueError(where + "transport_mode: euclidean only applies to recordings: residual")
         if self.subspace_dim < 0:
             raise ValueError(where + "subspace_dim must be >= 0")
         if self.subspace_dim > 0 and self.identity == "coordinate":
@@ -597,6 +600,8 @@ class ExperimentSchema(_StrictModel):
     optim: OptimSchema = Field(default_factory=OptimSchema)
     compute: ComputeSchema = Field(default_factory=ComputeSchema)
     init_checkpoint: StrictStrVal | None = None
+    resume_checkpoint: StrictStrVal | None = None
+    resume_mode: Literal["exact", "branch"] = "exact"
     notes: StrictStrVal = ""
 
     @model_validator(mode="after")

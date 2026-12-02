@@ -1,0 +1,7 @@
+# GeoVirt Proposition 1 online ablation: Euclidean residual shift unit(w_c + (x - mu_y)) with encoder gradient.
+# Single change from geovirt_subspace_gaussian: replaces Riemannian parallel transport + Exp with Euclidean shift.
+base: geovirt_subspace_gaussian.yaml
+name: geovirt_euclidean
+generator:
+  params:
+    transport_mode: euclidean

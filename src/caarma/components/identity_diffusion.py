@@ -213,6 +213,7 @@ class IdentityDiffusionParams:
     residual_base: str = "classifier_weight"     # classifier_weight (W - frozen offset) | ema_mean (online EMA mu_y)
     ema_momentum: float = 0.9                    # EMA momentum for residual_base: ema_mean
     use_identity_offset: bool = True             # residual: add frozen per-virtual-class offset delta_c before exp_map
+    transport_mode: str = "riemannian"           # riemannian (log->parallel transport->exp) | euclidean (unit(w + (x - mu)))
     steps: int = 100
     hidden: int = 512
     seed: int = 42
@@ -233,6 +234,10 @@ class IdentityDiffusionParams:
             raise ConfigError(where + "ema_momentum must lie in [0, 1)")
         if not self.use_identity_offset and self.recordings != "residual":
             raise ConfigError(where + "use_identity_offset: false only applies to recordings: residual")
+        if self.transport_mode not in ("riemannian", "euclidean"):
+            raise ConfigError(where + "transport_mode must be riemannian or euclidean")
+        if self.transport_mode == "euclidean" and self.recordings != "residual":
+            raise ConfigError(where + "transport_mode: euclidean only applies to recordings: residual")
         if self.subspace_dim < 0:
             raise ConfigError(where + "subspace_dim must be >= 0")
         if self.subspace_dim > 0 and self.identity == "coordinate":
@@ -261,20 +266,25 @@ class IdentityDiffusion(SyntheticGenerator):
     Params = IdentityDiffusionParams
     needs_shared_softmax = True
 
-    def __init__(self, params: IdentityDiffusionParams, embedding_dim: int = 192, **_):
+    def __init__(self, params: IdentityDiffusionParams, embedding_dim: int = 192, num_speakers: int = 0, **_):
         super().__init__()
         self.p, self.dim = params, int(embedding_dim)
         if params.subspace_dim >= self.dim:
             raise ConfigError(f"generator/identity_diffusion: subspace_dim ({params.subspace_dim}) "
                               f"must be < embedding_dim ({self.dim})")
+        self._effective_subspace_dim = (
+            min(params.subspace_dim, max(1, int(num_speakers) // 4))
+            if params.subspace_dim > 0 and int(num_speakers) >= 8
+            else params.subspace_dim
+        )
         self.fit_epoch = params.start_epoch if params.recordings != "diffusion" else None
         # Extra weights must not shift the run's random streams. They are initialised on the CPU, whose stream is
         # restored here; no torch.manual_seed, which would also reseed the GPU streams.
         with torch.random.fork_rng(devices=[]):
             self.identity_net: Any
             if params.identity == "diffusion":
-                if params.subspace_dim > 0:
-                    self.identity_net = Denoiser(params.subspace_dim, params.hidden, params.steps,
+                if self._effective_subspace_dim > 0:
+                    self.identity_net = Denoiser(self._effective_subspace_dim, params.hidden, params.steps,
                                                  cond_dim=0, unit=False)
                 else:
                     self.identity_net = Denoiser(self.dim, params.hidden, params.steps)
@@ -292,6 +302,9 @@ class IdentityDiffusion(SyntheticGenerator):
         self.record: Any = None           # what the last refresh accepted and rejected
         self.batch_seed = params.seed
         self._cached: Any = None
+        self._last_batch_metrics: dict[str, float] | None = None
+        self._epoch_syn_cos: list[float] = []
+        self._epoch_real_cos: list[float] = []
 
     def connect(self, structure):
         if self.p.identity != "coordinate":
@@ -345,9 +358,13 @@ class IdentityDiffusion(SyntheticGenerator):
     @torch.no_grad()
     def _update_subspace(self, real: torch.Tensor) -> None:
         device = real.device
-        k = self.p.subspace_dim
+        k = (
+            min(self._effective_subspace_dim, max(1, len(real) // 4))
+            if self.p.identity == "gaussian" and len(real) >= 8
+            else self._effective_subspace_dim
+        )
         distributed = dist.is_available() and dist.is_initialized()
-        prev = None if self.subspace is None else self.subspace["basis"]
+        prev = None if self.subspace is None or self.subspace["basis"].shape[1] != k else self.subspace["basis"]
         if not distributed or dist.get_rank() == 0:
             sub = fit_subspace(real, k, prev_basis=prev)
         else:
@@ -400,6 +417,8 @@ class IdentityDiffusion(SyntheticGenerator):
     # ---------------------------------------------------------------- new identities
     def on_epoch_start(self, epoch, class_weights):
         p = self.p
+        self._epoch_syn_cos = []
+        self._epoch_real_cos = []
         real = F.normalize(class_weights.detach().float().t(), dim=1)
         due = epoch >= p.start_epoch and p.refresh_every > 0 and (epoch - p.start_epoch) % p.refresh_every == 0
         if p.subspace_dim > 0 and (self.subspace is None or epoch == 0 or due):
@@ -439,7 +458,12 @@ class IdentityDiffusion(SyntheticGenerator):
         low, high = torch.quantile(nearest_real, torch.tensor(p.nearest_band, device=device)).tolist()
         g = torch.Generator(device=device).manual_seed(p.seed * 7_919 + epoch)
         if p.subspace_dim > 0 and self.subspace is None:
-            self.subspace = fit_subspace(real, p.subspace_dim)
+            k_eff = (
+                min(self._effective_subspace_dim, max(1, len(real) // 4))
+                if p.identity == "gaussian" and len(real) >= 8
+                else self._effective_subspace_dim
+            )
+            self.subspace = fit_subspace(real, k_eff)
         mean: Any = None
         factor: Any = None
         if p.identity == "gaussian" and p.subspace_dim == 0:
@@ -448,14 +472,15 @@ class IdentityDiffusion(SyntheticGenerator):
             factor, _ = psd_factor((real - mean).t() @ (real - mean) / max(1, len(real) - 1))
         counts, extra = {"drawn": 0, "copies": 0, "outliers": 0, "crowded": 0}, {}
         if p.subspace_dim > 0:
-            extra["subspace_dim"] = int(p.subspace_dim)
+            extra["subspace_dim"] = int(self.subspace["basis"].shape[1])
             extra["subspace_explained"] = float(self.subspace["explained_ratio"])
         kept = real.new_zeros((0, self.dim))
         chunk = 256
         while len(kept) < p.bank_size and counts["drawn"] < p.max_draws * p.bank_size:
             if p.identity == "gaussian":
                 if p.subspace_dim > 0:
-                    z_k = torch.randn(chunk, p.subspace_dim, device=device, generator=g)
+                    k_draw = int(self.subspace["basis"].shape[1])
+                    z_k = torch.randn(chunk, k_draw, device=device, generator=g)
                     candidates = subspace_decode(z_k, self.subspace, g, residual_mode=p.subspace_residual)
                 else:
                     noise = torch.randn(chunk, self.dim, device=device, generator=g)
@@ -554,22 +579,38 @@ class IdentityDiffusion(SyntheticGenerator):
                 own = F.normalize(self.ema_means.to(device)[speaker].detach().float(), dim=1)
                 if not p.borrow_gradient:
                     x = x.detach()
-                variation = log_map(own, x)
                 if torch.is_grad_enabled():
                     self._ema_pending = (embeddings.detach().float(), labels.detach().long())
             else:
                 own = F.normalize(class_weights.float().t()[speaker], dim=1)
                 if not p.borrow_gradient:
                     x, own = x.detach(), own.detach()
-                variation = log_map(own, x) - project(own, spread["offsets"][speaker])
             base = z[chosen][index]
-            transported = transport(variation, own, base)
-            if p.use_identity_offset:
-                shift = project(base, spread["gain"] * (offset[chosen][index] @ spread["A"].t()))
-                tangent = shift + transported
+            if p.transport_mode == "euclidean":
+                # Proposition 1 ablation: exact Euclidean residual shift + unit re-normalization, keeping grad on x.
+                samples = F.normalize(base + (x - own), dim=1)
             else:
-                tangent = transported
-            samples = exp_map(base, tangent)
+                if p.residual_base == "ema_mean":
+                    variation = log_map(own, x)
+                else:
+                    variation = log_map(own, x) - project(own, spread["offsets"][speaker])
+                transported = transport(variation, own, base)
+                if p.use_identity_offset:
+                    shift = project(base, spread["gain"] * (offset[chosen][index] @ spread["A"].t()))
+                    tangent = shift + transported
+                else:
+                    tangent = transported
+                samples = exp_map(base, tangent)
+            with torch.no_grad():
+                syn_med = float((F.normalize(samples.detach().float(), dim=1) * base).sum(dim=1).median().item())
+                real_med = float((x.detach().float() * own.detach().float()).sum(dim=1).median().item())
+                self._last_batch_metrics = {
+                    "syn_intraclass_cos_med": syn_med,
+                    "real_intraclass_cos_med": real_med,
+                }
+                if torch.is_grad_enabled():
+                    self._epoch_syn_cos.append(syn_med)
+                    self._epoch_real_cos.append(real_med)
         return SyntheticBatch(embeddings=samples, labels=index,
                               class_weights=self._active_weights(z, chosen, neg, class_weights.dtype))
 
@@ -646,5 +687,15 @@ class IdentityDiffusion(SyntheticGenerator):
         }
         self.record = state.get("record")
 
+    def batch_metrics(self) -> dict[str, float] | None:
+        return self._last_batch_metrics
+
     def epoch_summary(self):
-        return self.record
+        if self.record is None and not self._epoch_syn_cos:
+            return None
+        summary = dict(self.record or {})
+        if self._epoch_syn_cos:
+            summary["syn_intraclass_cos_med"] = float(sum(self._epoch_syn_cos) / len(self._epoch_syn_cos))
+            summary["real_intraclass_cos_med"] = float(sum(self._epoch_real_cos) / len(self._epoch_real_cos))
+            summary["transport_mode"] = self.p.transport_mode
+        return summary

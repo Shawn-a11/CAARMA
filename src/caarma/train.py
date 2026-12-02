@@ -83,6 +83,9 @@ class CaarmaTask(LightningModule):
         self.trials = trials
         self.register_buffer("main_update_count", torch.zeros((), dtype=torch.long))
         self.register_buffer("discriminator_update_count", torch.zeros((), dtype=torch.long))
+        self._pending_rng_state: dict | None = None
+        self._epoch_eer_history: list[dict] = []
+        self._last_eval_summary: dict | None = None
         if self.critic.active and hasattr(self.critic, "ddp_ignore"):
             self._ddp_params_and_buffers_to_ignore = self.critic.ddp_ignore("critic")
         allowed = tuple(f"encoder.{prefix}" for prefix in getattr(self.encoder, "eval_prefixes", ())) + \
@@ -148,6 +151,10 @@ class CaarmaTask(LightningModule):
         if synthetic is not None:
             assert syn_loss is not None
             self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
+            gen_metrics = self.generator.batch_metrics() if hasattr(self.generator, "batch_metrics") else None
+            if gen_metrics:
+                for key, value in gen_metrics.items():
+                    self.log(f"generator_{key}", float(value), sync_dist=False)
             if self.critic.active:
                 g_loss = self.critic.g_loss(embedding, critic_view.embeddings)
                 lambda_adv = self.critic.adversarial_weight(self.current_epoch, real_loss, g_loss)
@@ -194,30 +201,56 @@ class CaarmaTask(LightningModule):
                                         default=float) + "\n")
         return result
 
-    # ------------------------------------------------------------------ generator fitting (fit_epoch)
+    # ------------------------------------------------------------------ component fitting (fit_epoch)
+    def _restore_pending_rng_state(self) -> None:
+        rng = self._pending_rng_state
+        if rng is None:
+            return
+        self._pending_rng_state = None
+        if rng.get("python") is not None:
+            random.setstate(rng["python"])
+        if rng.get("numpy") is not None:
+            np.random.set_state(rng["numpy"])
+        if rng.get("torch_cpu") is not None:
+            cpu_state = rng["torch_cpu"]
+            if torch.is_tensor(cpu_state):
+                torch.set_rng_state(cpu_state.cpu().to(torch.uint8))
+        if rng.get("torch_cuda") is not None and torch.cuda.is_available():
+            cuda_states = [s.cpu().to(torch.uint8) for s in rng["torch_cuda"]]
+            if len(cuda_states) == torch.cuda.device_count():
+                torch.cuda.set_rng_state_all(cuda_states)
+
     def on_train_epoch_start(self):
-        self._maybe_fit_generator()
+        self._restore_pending_rng_state()
+        self._maybe_fit_components()
         self.generator.on_epoch_start(self.current_epoch, self.loss.W)
         if hasattr(self.structure, "set_epoch"):
             self.structure.set_epoch(self.current_epoch)
 
-    def _maybe_fit_generator(self):
-        fit_epoch = self.generator.fit_epoch
-        if fit_epoch is None:
-            return
-        if self.current_epoch == fit_epoch:
+    def _maybe_fit_components(self):
+        gen_fit = self.generator.fit_epoch
+        struct_fit = getattr(self.structure, "fit_epoch", None)
+        need_gen = gen_fit is not None and self.current_epoch == gen_fit
+        need_struct = struct_fit is not None and self.current_epoch == struct_fit
+        if need_gen or need_struct:
             states = (random.getstate(), np.random.get_state(), torch.get_rng_state(),
                       torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None)
-            try:                                   # the fit must not shift the training run's random streams
-                self._fit_generator()
+            try:                                   # fitting must not shift the training run's random streams
+                units, labels, directions = self._gather_training_embeddings()
+                if need_gen:
+                    self._fit_one_component("generator", self.generator, units, labels, directions)
+                if need_struct:
+                    self._fit_one_component("structure", self.structure, units, labels, directions)
             finally:
                 random.setstate(states[0])
                 np.random.set_state(states[1])
                 torch.set_rng_state(states[2])
                 if states[3] is not None:
                     torch.cuda.set_rng_state_all(states[3])
-        elif self.current_epoch > fit_epoch and self.generator.state_tensors() is None:
+        if gen_fit is not None and self.current_epoch > gen_fit and self.generator.state_tensors() is None:
             raise RuntimeError("generator not fitted after its fit_epoch (resumed without generator_state?)")
+        if struct_fit is not None and self.current_epoch > struct_fit and self.structure.state_tensors() is None:
+            raise RuntimeError("structure not fitted after its fit_epoch (resumed without structure_state?)")
 
     def _embed_training_set(self):
         loader = self.data_component.embedding_loader(self.config.data, self.trainer.world_size, self.global_rank)
@@ -225,7 +258,8 @@ class CaarmaTask(LightningModule):
         self.features.eval()
         self.encoder.eval()
         vectors, labels = [], []
-        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16):
+        use_cuda_amp = self.device.type == "cuda"
+        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_cuda_amp):
             for batch in loader:
                 vectors.append(self.encoder(self.features(batch["waveform"].to(self.device, non_blocking=True))).float())
                 labels.append(torch.as_tensor(batch["mapped_id"]).to(self.device))
@@ -236,8 +270,7 @@ class CaarmaTask(LightningModule):
             raise RuntimeError("non-finite training embeddings")
         return torch.nn.functional.normalize(vectors, dim=1), labels
 
-    def _fit_generator(self):
-        start = time.time()
+    def _gather_training_embeddings(self):
         units, labels = self._embed_training_set()
         directions = torch.nn.functional.normalize(self.loss.W.detach().float().t(), dim=1)
         distributed = dist.is_available() and dist.is_initialized()
@@ -250,33 +283,77 @@ class CaarmaTask(LightningModule):
                     units = torch.cat(parts)
                 else:
                     labels = torch.cat(parts)
+        return units, labels, directions
+
+    def _fit_one_component(self, slot_name: str, component, units, labels, directions):
+        start = time.time()
+        distributed = dist.is_available() and dist.is_initialized()
         if self.trainer.is_global_zero:
-            state, record = self.generator.fit(units, labels, directions)
+            state, record = component.fit(units, labels, directions)
             record.update({"epoch": self.current_epoch, "rows": int(len(units)),
                            "seconds": round(time.time() - start, 1)})
-            print("GENERATOR_FIT " + json.dumps(record), flush=True)
+            print(f"{slot_name.upper()}_FIT " + json.dumps(record), flush=True)
             if self.run_dir is not None:
-                (Path(self.run_dir) / f"generator_fit_epoch{self.current_epoch:02d}.json").write_text(json.dumps(record))
+                (Path(self.run_dir) / f"{slot_name}_fit_epoch{self.current_epoch:02d}.json").write_text(
+                    json.dumps(record)
+                )
         else:
-            state = self.generator.empty_state(directions.shape[1], directions.shape[0], self.device)
+            state = component.empty_state(directions.shape[1], directions.shape[0], self.device)
         if distributed:
             for key in sorted(state):
                 state[key] = state[key].to(self.device).contiguous()
                 dist.broadcast(state[key], 0)
-        self.generator.load_state(state)
+        component.load_state(state)
 
     def on_train_epoch_end(self):
         summary = self.generator.epoch_summary()
         if summary is not None and self.trainer.is_global_zero:
             print("GENERATOR_STATS " + json.dumps({"epoch": self.current_epoch, **summary}), flush=True)
+        # Automatically save an exact pre-epoch-16 branch checkpoint for clean multi-arm branching from B0.
+        if (
+            self.run_dir is not None
+            and self.current_epoch == 15
+            and getattr(self.trainer, "enable_checkpointing", False)
+        ):
+            ckpt_dir = Path(self.run_dir) / "checkpoints"
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            self.trainer.save_checkpoint(str(ckpt_dir / "before_ep16.ckpt"))
 
     def on_save_checkpoint(self, checkpoint):
-        checkpoint["caarma"] = {"run_hash": run_hash(self.config), "generator_state": self.generator.checkpoint_state()}
+        struct_state = (
+            self.structure.checkpoint_state() if hasattr(self.structure, "checkpoint_state") else None
+        )
+        checkpoint["caarma"] = {
+            "run_hash": run_hash(self.config),
+            "generator_name": self.config.generator.name,
+            "structure_name": self.config.structure.name,
+            "generator_state": self.generator.checkpoint_state(),
+            "structure_state": struct_state,
+            "rng_state": {
+                "python": random.getstate(),
+                "numpy": np.random.get_state(),
+                "torch_cpu": torch.get_rng_state(),
+                "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            },
+            "epoch_eer_history": list(self._epoch_eer_history),
+        }
 
     def on_load_checkpoint(self, checkpoint):
-        state = (checkpoint.get("caarma") or {}).get("generator_state")
-        if state is not None:
-            self.generator.restore_checkpoint_state(state, self.device)
+        meta = checkpoint.get("caarma") or {}
+        gen_state = meta.get("generator_state")
+        if gen_state is not None and meta.get("generator_name", self.config.generator.name) == self.config.generator.name:
+            self.generator.restore_checkpoint_state(gen_state, self.device)
+        struct_state = meta.get("structure_state")
+        if (
+            struct_state is not None
+            and hasattr(self.structure, "restore_checkpoint_state")
+            and meta.get("structure_name", self.config.structure.name) == self.config.structure.name
+        ):
+            self.structure.restore_checkpoint_state(struct_state, self.device)
+        if meta.get("epoch_eer_history"):
+            self._epoch_eer_history = list(meta["epoch_eer_history"])
+        if meta.get("rng_state") is not None:
+            self._pending_rng_state = meta["rng_state"]
 
     def configure_optimizers(self):
         o = self.config.optim
@@ -286,17 +363,21 @@ class CaarmaTask(LightningModule):
             return main
         return [main, self.critic.optimizer(o.weight_decay)]
 
-    # ------------------------------------------------------------------ validation (unchanged from 3.11)
+    # ------------------------------------------------------------------ validation (3.11 + dual-track breakdown)
     def on_validation_epoch_start(self):
-        self.index_mapping, self.eval_vectors = {}, []
+        self.index_mapping, self.eval_vectors, self.eval_durations = {}, [], {}
 
     def validation_step(self, batch, batch_idx):
+        waveform = batch["waveform"]
         with torch.no_grad():
-            x = self.features(batch["waveform"])
+            x = self.features(waveform)
             self.encoder.eval()
             x = self.encoder(x)
+        path = batch["path"][0]
         self.eval_vectors.append(x.detach().cpu().numpy()[0])
-        self.index_mapping[batch["path"][0]] = batch_idx
+        self.index_mapping[path] = batch_idx
+        sr = float(self.config.dataset.params.get("sample_rate", 16000))
+        self.eval_durations[path] = float(waveform.shape[-1]) / sr
 
     def _scores(self, index_mapping, eval_vectors):
         assert self.trials is not None
@@ -311,28 +392,120 @@ class CaarmaTask(LightningModule):
         return labels, scores
 
     def on_validation_epoch_end(self):
-        from caarma.metrics import eer, min_dcf
+        from caarma.metrics import breakdown_frr_at_threshold, eer_with_threshold, min_dcf
         if dist.is_available() and dist.is_initialized():
             n = dist.get_world_size()
-            vectors, mappings = [None] * n, [None] * n
+            vectors, mappings, durations_parts = [None] * n, [None] * n, [None] * n
             dist.all_gather_object(vectors, self.eval_vectors)
             dist.all_gather_object(mappings, self.index_mapping)
-            index_mapping, offset = {}, 0
-            for v, m in zip(vectors, mappings, strict=False):
+            dist.all_gather_object(durations_parts, self.eval_durations)
+            index_mapping, offset, eval_durations = {}, 0, {}
+            for v, m, d in zip(vectors, mappings, durations_parts, strict=False):
                 index_mapping.update({path: offset + i for path, i in m.items()})
+                eval_durations.update(d)
                 offset += len(v)
             eval_vectors = np.vstack(vectors)
         else:
             index_mapping, eval_vectors = self.index_mapping, np.vstack(self.eval_vectors)
+            eval_durations = dict(self.eval_durations)
         eval_vectors = eval_vectors - np.mean(eval_vectors, axis=0)
         labels, scores = self._scores(index_mapping, eval_vectors)
-        value = eer(labels, scores)
+        value, tau_eer = eer_with_threshold(labels, scores)
         dcf2, dcf3 = min_dcf(labels, scores, 0.01), min_dcf(labels, scores, 0.001)
+        assert self.trials is not None
+        breakdown = breakdown_frr_at_threshold(
+            self.trials,
+            scores,
+            tau_eer,
+            eval_root=self.config.data.eval_root,
+            durations_sec=eval_durations,
+        )
+        summary = {
+            "epoch": int(self.current_epoch),
+            "eer": value * 100.0,
+            "min_dcf_1e2": dcf2,
+            "min_dcf_1e3": dcf3,
+            **breakdown,
+        }
+        self._last_eval_summary = summary
+        if not getattr(self.trainer, "sanity_checking", False):
+            self._epoch_eer_history.append(summary)
         if self.trainer.is_global_zero:
-            print(f"\nEPOCH_RESULT {json.dumps({'epoch': self.current_epoch, 'eer': value * 100, 'min_dcf_1e2': dcf2, 'min_dcf_1e3': dcf3})}")
+            print(f"\nEPOCH_RESULT {json.dumps(summary)}")
         self.log("cosine_eer", value * 100, sync_dist=True)
         self.log("cosine_minDCF(10-2)", dcf2, sync_dist=True)
         self.log("cosine_minDCF(10-3)", dcf3, sync_dist=True)
+        self.log("val_epoch", float(self.current_epoch), sync_dist=True)
+
+
+def average_checkpoints(ckpt_paths: Sequence[str | Path], out_path: str | Path) -> dict:
+    """Equal-weight SWA average over the floating-point tensors of the given checkpoints."""
+    paths = [Path(p) for p in ckpt_paths]
+    if not paths:
+        raise ValueError("average_checkpoints requires at least one checkpoint path")
+    loaded = [torch.load(p, map_location="cpu", weights_only=False) for p in paths]
+    base_state = loaded[-1]["state_dict"]
+    avg_state: dict = {}
+    for key, ref in base_state.items():
+        if torch.is_tensor(ref) and ref.is_floating_point():
+            acc = torch.zeros_like(ref, dtype=torch.float64)
+            for item in loaded:
+                acc.add_(item["state_dict"][key].to(torch.float64))
+            avg_state[key] = (acc / float(len(loaded))).to(ref.dtype)
+        else:
+            avg_state[key] = ref.clone() if torch.is_tensor(ref) else ref
+    payload = {
+        "state_dict": avg_state,
+        "swa_sources": [str(p) for p in paths],
+        "caarma": loaded[-1].get("caarma"),
+    }
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(payload, out)
+    return payload
+
+
+def _prepare_branch_checkpoint(src_ckpt: str | Path, task: CaarmaTask, out_path: Path) -> tuple[str, str | None]:
+    """Build a Lightning-resumable branch checkpoint from a parent arm (e.g. B0 epoch-15 -> GeoVirt/CenterLoss)."""
+    ckpt = torch.load(src_ckpt, map_location="cpu", weights_only=False)
+    parent_hash = (ckpt.get("caarma") or {}).get("run_hash")
+    src_state = map_legacy_state_dict(ckpt["state_dict"])
+    target_state = task.state_dict()
+    merged_state = {}
+    for key, tensor in target_state.items():
+        if key in src_state and tuple(src_state[key].shape) == tuple(tensor.shape):
+            merged_state[key] = src_state[key]
+        else:
+            merged_state[key] = tensor
+    ckpt["state_dict"] = merged_state
+    # Drop generator/structure-specific state when branching into a new arm so epoch-16 fit() runs cleanly,
+    # while keeping optimizer states (if parameter count matches), epoch, global_step, and RNG states.
+    caarma_meta = dict(ckpt.get("caarma") or {})
+    caarma_meta["generator_state"] = None
+    caarma_meta["structure_state"] = None
+    caarma_meta["generator_name"] = task.config.generator.name
+    caarma_meta["structure_name"] = task.config.structure.name
+    ckpt["caarma"] = caarma_meta
+    # If the branched arm adds new trainable parameters (e.g. critic or structure head), drop incompatible optimizer
+    # states safely while preserving main weights, epoch, step, and RNG.
+    new_opts = task.configure_optimizers()
+    new_opt_list = list(new_opts) if isinstance(new_opts, (list, tuple)) else [new_opts]
+    old_opt_states = ckpt.get("optimizer_states") or []
+    compatible = len(old_opt_states) == len(new_opt_list)
+    if compatible:
+        for opt, old_st in zip(new_opt_list, old_opt_states, strict=False):
+            new_groups = opt.param_groups
+            old_groups = old_st.get("param_groups", [])
+            if len(new_groups) != len(old_groups) or any(
+                len(ng["params"]) != len(og["params"]) for ng, og in zip(new_groups, old_groups, strict=False)
+            ):
+                compatible = False
+                break
+    if not compatible:
+        ckpt["optimizer_states"] = []
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(ckpt, out_path)
+    return str(out_path), parent_hash
 
 
 OLD_TO_NEW_PREFIX = (("model.", "encoder.net."), ("discriminator.", "critic.net."), ("features.", "features.net."))
@@ -372,38 +545,88 @@ def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smok
         else int(config.data.num_speakers)
     meta = {"run_id": identity, "run_hash": run_hash(config), "commit": git_commit(), "num_speakers": num_speakers,
             "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "smoke_steps": smoke_steps,
-            "torch": torch.__version__, "cuda": torch.version.cuda}
+            "torch": torch.__version__, "cuda": torch.version.cuda,
+            "resume_checkpoint": config.resume_checkpoint, "resume_mode": config.resume_mode}
+
+    seed_everything(config.compute.seed, workers=True)
+    task = CaarmaTask(config, num_speakers, trials=np.loadtxt(config.data.trial_path, str), run_dir=run_dir)
+    datamodule = task.data_component.datamodule(config.data, seed=config.compute.seed)
+
+    ckpt_path: str | None = None
+    if config.resume_checkpoint:
+        if config.resume_mode == "branch":
+            ckpt_path, parent_hash = _prepare_branch_checkpoint(
+                config.resume_checkpoint, task, run_dir / "checkpoints" / "_branch_init.ckpt"
+            )
+            meta["parent_run_hash"] = parent_hash
+        else:
+            ckpt_path = str(config.resume_checkpoint)
+            raw_meta = torch.load(ckpt_path, map_location="cpu", weights_only=False).get("caarma") or {}
+            meta["parent_run_hash"] = raw_meta.get("run_hash")
+    elif config.init_checkpoint:
+        state = torch.load(config.init_checkpoint, map_location="cpu", weights_only=False)["state_dict"]
+        missing, unexpected = task.load_state_dict(map_legacy_state_dict(state), strict=False)
+        print(f"INIT_CHECKPOINT {config.init_checkpoint} missing={len(missing)} unexpected={len(unexpected)}")
+
     (run_dir / "resolved_config.json").write_text(json.dumps(to_dict(config), indent=1, sort_keys=True))
     (run_dir / "run.json").write_text(json.dumps(meta, indent=1))
     print("RUN " + json.dumps(meta))
 
-    seed_everything(config.compute.seed, workers=True)
-    task = CaarmaTask(config, num_speakers, trials=np.loadtxt(config.data.trial_path, str), run_dir=run_dir)
-    datamodule = task.data_component.datamodule(config.data)
-    if config.init_checkpoint:
-        state = torch.load(config.init_checkpoint, map_location="cpu")["state_dict"]
-        missing, unexpected = task.load_state_dict(map_legacy_state_dict(state), strict=False)
-        print(f"INIT_CHECKPOINT {config.init_checkpoint} missing={len(missing)} unexpected={len(unexpected)}")
-
     smoke = smoke_steps > 0
+    ckpt_dir = str(run_dir / "checkpoints")
     checkpoint = ModelCheckpoint(monitor="cosine_eer", save_top_k=config.output.save_top_k, mode="min",
-                                 filename="{epoch}_{cosine_eer:.2f}", dirpath=str(run_dir / "checkpoints"),
-                                 save_last=True)
+                                 filename="{epoch}_{cosine_eer:.2f}", dirpath=ckpt_dir, save_last=True)
+    last5_checkpoint = ModelCheckpoint(monitor="val_epoch", save_top_k=5, mode="max",
+                                       filename="last5_e{epoch:02d}", dirpath=ckpt_dir, save_last=False)
     c = config.compute
     trainer = Trainer(
         strategy=DDPStrategy(find_unused_parameters=True, gradient_as_bucket_view=True, static_graph=False)
         if c.devices * c.num_nodes > 1 else "auto",
         accelerator="gpu", devices=c.devices, num_nodes=c.num_nodes, max_epochs=config.optim.epochs,
         logger=False, num_sanity_val_steps=0, sync_batchnorm=c.sync_batchnorm, precision=c.precision,
-        callbacks=[] if smoke else [checkpoint], enable_checkpointing=not smoke, default_root_dir=str(run_dir),
-        reload_dataloaders_every_n_epochs=1, log_every_n_steps=25, benchmark=True, deterministic=False,
-        max_steps=smoke_steps if smoke else -1, limit_val_batches=0 if smoke else 1.0)
-    trainer.fit(task, datamodule=datamodule)
+        callbacks=[] if smoke else [checkpoint, last5_checkpoint], enable_checkpointing=not smoke,
+        default_root_dir=str(run_dir), reload_dataloaders_every_n_epochs=1, log_every_n_steps=25,
+        benchmark=True, deterministic=False, max_steps=smoke_steps if smoke else -1,
+        limit_val_batches=0 if smoke else 1.0)
+    trainer.fit(task, datamodule=datamodule, ckpt_path=ckpt_path)
+
+    swa_path_str: str | None = None
+    swa_summary: dict | None = None
+    if not smoke:
+        last5_paths = sorted(Path(ckpt_dir).glob("last5_e*.ckpt"))[-5:]
+        if last5_paths:
+            swa_path = Path(ckpt_dir) / "swa_last_5.ckpt"
+            if trainer.is_global_zero:
+                average_checkpoints(last5_paths, swa_path)
+            if dist.is_available() and dist.is_initialized():
+                dist.barrier()
+            swa_payload = torch.load(swa_path, map_location="cpu", weights_only=False)
+            task.load_state_dict(swa_payload["state_dict"], strict=True)
+            task._last_eval_summary = None
+            trainer.validate(task, datamodule=datamodule, verbose=False)
+            swa_summary = task._last_eval_summary
+            swa_path_str = str(swa_path)
 
     if trainer.is_global_zero and not smoke:
         best = checkpoint.best_model_score
-        result = {**meta, "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                  "best_eer": None if best is None else float(best), "best_checkpoint": checkpoint.best_model_path}
+        history = list(task._epoch_eer_history)
+        # Drop the extra SWA validation append from epoch_history if present
+        if swa_summary is not None and history and history[-1] is swa_summary:
+            history = history[:-1]
+        last5_eers = [row["eer"] for row in history[-5:]]
+        avg_last_5 = float(sum(last5_eers) / len(last5_eers)) if last5_eers else None
+        result = {
+            **meta,
+            "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "best_eer": None if best is None else float(best),
+            "best_checkpoint": checkpoint.best_model_path,
+            "avg_last_5_eer": avg_last_5,
+            "swa_last_5_eer": None if swa_summary is None else float(swa_summary["eer"]),
+            "swa_last_5_min_dcf_1e2": None if swa_summary is None else float(swa_summary["min_dcf_1e2"]),
+            "swa_last_5_checkpoint": swa_path_str,
+            "swa_last_5_breakdown": swa_summary,
+            "epoch_history": history,
+        }
         (run_dir / "result.json").write_text(json.dumps(result, indent=1))
         print("RESULT " + json.dumps(result))
 
