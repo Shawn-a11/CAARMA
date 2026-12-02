@@ -1,0 +1,399 @@
+"""Typed experiment config: OmegaConf composition + Pydantic v2 validation + SHA-256 run_hash identity.
+
+An experiment YAML may name a ``base`` file (path relative to itself), use OmegaConf ``${...}``
+cross-field interpolation and ``${oc.env:VAR}`` (as well as legacy ``${VAR}``), and receive CLI
+dotlist overrides (e.g. ``optim.lr=1e-3``). Dicts merge recursively; a component entry whose
+``name`` (or ``type`` alias) changes replaces its ``params`` wholesale.
+
+Pydantic v2 enforces ``extra="forbid"``, strict scalar types, range constraints, cross-field rules,
+and discriminated unions for every component slot (torch-free). ``run_hash`` is the SHA-256 of the
+canonical JSON of the resolved scientific config (fields with ``hash=False`` — paths, titles,
+logging — are excluded), preserving exact experiment deduplication across refactors.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import re
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Dict, Optional, Union
+
+from omegaconf import OmegaConf
+from omegaconf.errors import OmegaConfBaseException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from caarma.registry import SLOTS, ConfigError
+from caarma.schemas import (
+    ENCODER_EXPECTED_FEATURES,
+    KNOWN_COMPONENTS,
+    StrictBoolVal,
+    StrictFloatVal,
+    StrictIntVal,
+    StrictStrVal,
+    export_json_schema,
+    format_validation_error,
+    validate_component_spec,
+)
+
+
+def _no_hash(doc: str = "") -> dict[str, Any]:
+    extra: dict[str, Any] = {"hash": False}
+    if doc:
+        extra["doc"] = doc
+    return extra
+
+
+class _StrictConfigModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Component(_StrictConfigModel):
+    name: StrictStrVal
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return {"name": value, "params": {}}
+        if isinstance(value, dict):
+            copied = dict(value)
+            if "type" in copied and "name" not in copied:
+                copied["name"] = copied.pop("type")
+            if copied.get("params") is None:
+                copied["params"] = {}
+            elif not isinstance(copied["params"], dict):
+                raise ValueError("params: expected a mapping")
+            return copied
+        return value
+
+
+class DataConfig(_StrictConfigModel):
+    """Where the data is (paths are not part of the run hash). How it is loaded is the `dataset` component."""
+
+    train_manifest: StrictStrVal = Field(json_schema_extra=_no_hash("CSV with utt_paths, utt_spk_int_labels"))
+    trial_path: StrictStrVal = Field(json_schema_extra=_no_hash())
+    eval_root: StrictStrVal = Field(json_schema_extra=_no_hash())
+    model_cache_dir: StrictStrVal = Field(
+        default="",
+        json_schema_extra=_no_hash("cache for pretrained models (HuBERT, ReDimNet)"),
+    )
+    num_speakers: Union[StrictIntVal, StrictStrVal] = "auto"  # "auto" = count labels in the manifest
+    batch_size: StrictIntVal = 50  # per device
+    num_workers: StrictIntVal = Field(default=4, json_schema_extra=_no_hash())
+
+    @model_validator(mode="after")
+    def _check(self) -> DataConfig:
+        if self.num_speakers != "auto" and (not isinstance(self.num_speakers, int) or self.num_speakers < 2):
+            raise ValueError("data.num_speakers must be 'auto' or an integer >= 2")
+        if self.batch_size < 2:
+            raise ValueError("data.batch_size must be >= 2")
+        return self
+
+
+class SyntheticLossConfig(_StrictConfigModel):
+    weight: Union[StrictFloatVal, StrictStrVal] = "inverse_num_speakers"  # CAARMA: 1 / num_speakers
+    shared_softmax: StrictBoolVal = False  # True: one softmax over real + synthetic classes
+    shared_start_epoch: StrictIntVal = 0  # synthetic classes join the shared softmax from this epoch
+
+    @model_validator(mode="after")
+    def _check(self) -> SyntheticLossConfig:
+        if isinstance(self.weight, str) and self.weight != "inverse_num_speakers":
+            raise ValueError("synthetic.weight must be a number or 'inverse_num_speakers'")
+        if not isinstance(self.weight, str) and self.weight < 0:
+            raise ValueError("synthetic.weight must be non-negative")
+        if self.shared_start_epoch < 0:
+            raise ValueError("synthetic.shared_start_epoch must be >= 0")
+        return self
+
+
+class OptimConfig(_StrictConfigModel):
+    lr: StrictFloatVal = 2e-3
+    weight_decay: StrictFloatVal = 1e-7
+    warmup_steps: StrictIntVal = 2000
+    decay_after_epoch: Optional[StrictIntVal] = 16
+    decay_gamma: StrictFloatVal = 0.5
+    epochs: StrictIntVal = 30
+
+    @model_validator(mode="after")
+    def _check(self) -> OptimConfig:
+        if self.lr <= 0 or self.weight_decay < 0 or self.warmup_steps < 0 or self.epochs < 1:
+            raise ValueError("optim: lr > 0, weight_decay >= 0, warmup_steps >= 0, epochs >= 1")
+        if not 0 < self.decay_gamma <= 1:
+            raise ValueError("optim.decay_gamma must be in (0, 1]")
+        return self
+
+
+class ComputeConfig(_StrictConfigModel):
+    devices: StrictIntVal = 4
+    num_nodes: StrictIntVal = 1
+    precision: StrictStrVal = "16-mixed"
+    seed: StrictIntVal = 42
+    sync_batchnorm: StrictBoolVal = False
+
+    @model_validator(mode="after")
+    def _check(self) -> ComputeConfig:
+        if self.precision not in {"32", "32-true", "16-mixed", "bf16-mixed"}:
+            raise ValueError(f"compute.precision {self.precision!r} not supported")
+        return self
+
+
+class OutputConfig(_StrictConfigModel):
+    run_root: StrictStrVal = Field(json_schema_extra=_no_hash())
+    title: StrictStrVal = Field(default="", json_schema_extra=_no_hash())
+    save_top_k: StrictIntVal = Field(default=3, json_schema_extra=_no_hash())
+    use_wandb: StrictBoolVal = Field(default=False, json_schema_extra=_no_hash())
+    rerun_tag: StrictStrVal = ""  # set to run a config whose hash already has a result
+
+
+class ExperimentConfig(_StrictConfigModel):
+    name: StrictStrVal = Field(json_schema_extra=_no_hash())
+    data: DataConfig
+    output: OutputConfig
+    features: Component
+    encoder: Component
+    loss: Component
+    dataset: Component = Field(default_factory=lambda: Component(name="manifest_audio"))
+    generator: Component = Field(default_factory=lambda: Component(name="none"))
+    critic: Component = Field(default_factory=lambda: Component(name="none"))
+    structure: Component = Field(default_factory=lambda: Component(name="none"))
+    synthetic: SyntheticLossConfig = Field(default_factory=SyntheticLossConfig)
+    optim: OptimConfig = Field(default_factory=OptimConfig)
+    compute: ComputeConfig = Field(default_factory=ComputeConfig)
+    init_checkpoint: Optional[StrictStrVal] = Field(default=None, json_schema_extra=_no_hash())
+    notes: StrictStrVal = Field(default="", json_schema_extra=_no_hash())
+
+    @model_validator(mode="after")
+    def _check_cross_slot_compatibility(self) -> ExperimentConfig:
+        expected_features = ENCODER_EXPECTED_FEATURES.get(self.encoder.name)
+        if expected_features is not None and self.features.name != expected_features:
+            raise ValueError(
+                f"encoder/{self.encoder.name} requires features/{expected_features}, got features/{self.features.name}"
+            )
+        return self
+
+
+# ----------------------------------------------------------------------------------- OmegaConf composition
+_LEGACY_ENV = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
+_OC_ENV = re.compile(r"\$\{oc\.env:([^,}]+)(,[^}]*)?\}")
+
+
+def _slot_impl_name(entry: Any) -> Optional[str]:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        raw = entry.get("name", entry.get("type"))
+        return str(raw) if raw is not None else None
+    return None
+
+
+def _normalize_slot_dict(entry: Any) -> Any:
+    if isinstance(entry, str):
+        return {"name": entry}
+    if isinstance(entry, dict) and "type" in entry and "name" not in entry:
+        copied = copy.deepcopy(entry)
+        copied["name"] = copied.pop("type")
+        return copied
+    return copy.deepcopy(entry)
+
+
+def _merge(base: Dict[str, Any], over: Dict[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(base)
+    for key, value in over.items():
+        old = out.get(key)
+        if key in SLOTS:
+            norm_old = _normalize_slot_dict(old) if old is not None else None
+            norm_val = _normalize_slot_dict(value)
+            old_name = _slot_impl_name(norm_old)
+            new_name = _slot_impl_name(norm_val)
+            if isinstance(norm_old, dict) and isinstance(norm_val, dict):
+                if new_name is not None and old_name is not None and new_name != old_name:
+                    out[key] = norm_val  # a different implementation: start clean
+                else:
+                    out[key] = _merge(norm_old, norm_val)
+            else:
+                out[key] = norm_val
+        elif isinstance(value, dict) and isinstance(old, dict):
+            out[key] = _merge(old, value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _read_yaml(path: Path, seen: tuple[Path, ...] = ()) -> Dict[str, Any]:
+    path = path.resolve()
+    if path in seen:
+        raise ConfigError(f"Circular base chain: {' -> '.join(map(str, seen + (path,)))}")
+    try:
+        loaded = OmegaConf.load(path)
+    except (OmegaConfBaseException, OSError) as err:
+        raise ConfigError(f"{path}: failed to load YAML: {err}") from err
+    raw = OmegaConf.to_container(loaded, resolve=False)
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+    raw_dict: Dict[str, Any] = {str(k): v for k, v in raw.items()}
+    base = raw_dict.pop("base", None)
+    if base is None:
+        return raw_dict
+    if not isinstance(base, str):
+        raise ConfigError(f"{path}: 'base' must be a relative file path string")
+    return _merge(_read_yaml(path.parent / base, seen + (path,)), raw_dict)
+
+
+def _rewrite_env_interpolations(value: Any, top_keys: set[str]) -> Any:
+    """Validate required env vars and normalize legacy ``${VAR}`` into OmegaConf ``${oc.env:VAR}``."""
+    if isinstance(value, dict):
+        return {k: _rewrite_env_interpolations(v, top_keys) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rewrite_env_interpolations(v, top_keys) for v in value]
+    if isinstance(value, str):
+        for match in _OC_ENV.finditer(value):
+            var_name, default_part = match.group(1).strip(), match.group(2)
+            if default_part is None and var_name not in os.environ:
+                raise ConfigError(f"Unresolved environment variable {var_name!r} in {value!r}")
+
+        def _replace_legacy(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            if var_name in top_keys:
+                return match.group(0)
+            if var_name not in os.environ:
+                raise ConfigError(f"Unresolved environment variable in {value!r}")
+            return f"${{oc.env:{var_name}}}"
+
+        return _LEGACY_ENV.sub(_replace_legacy, value)
+    return value
+
+
+def _expand_user_paths(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _expand_user_paths(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand_user_paths(v) for v in value]
+    if isinstance(value, str) and value.startswith("~"):
+        return os.path.expanduser(value)
+    return value
+
+
+def load_config(
+    path: Union[str, Path],
+    validate_components: bool = False,
+    overrides: Sequence[str] = (),
+) -> ExperimentConfig:
+    """Read an experiment YAML (with its ``base`` chain), apply OmegaConf interpolation & dotlist
+    overrides, and validate with Pydantic v2.
+
+    When ``validate_components=True``, every component slot is validated against its Pydantic v2
+    discriminated union (torch-free) and — when ``caarma.components`` is importable — against the
+    runtime registry as well.
+    """
+    raw = _read_yaml(Path(path))
+    if overrides:
+        try:
+            dot_cfg = OmegaConf.from_dotlist(list(overrides))
+            dot_dict = OmegaConf.to_container(dot_cfg, resolve=False)
+        except OmegaConfBaseException as err:
+            raise ConfigError(f"Invalid CLI override: {err}") from err
+        if not isinstance(dot_dict, dict):
+            raise ConfigError("CLI overrides must form a key=value mapping")
+        raw = _merge(raw, {str(k): v for k, v in dot_dict.items()})
+
+    rewritten = _rewrite_env_interpolations(raw, set(raw))
+    try:
+        oc_cfg = OmegaConf.create(rewritten)
+        resolved = OmegaConf.to_container(oc_cfg, resolve=True)
+    except OmegaConfBaseException as err:
+        raise ConfigError(f"Unresolved interpolation in config: {err}") from err
+    if not isinstance(resolved, dict):
+        raise ConfigError(f"{path}: resolved config must be a mapping")
+    data = _expand_user_paths(resolved)
+
+    try:
+        config = ExperimentConfig.model_validate(data)
+    except ValidationError as err:
+        raise ConfigError(format_validation_error(err)) from err
+
+    if validate_components:
+        _validate_all_components(config)
+    return config
+
+
+def _validate_all_components(config: ExperimentConfig) -> None:
+    runtime_ready = False
+    try:
+        import caarma.components  # noqa: F401  (registers the implementations)
+
+        runtime_ready = True
+    except ImportError:
+        runtime_ready = False
+
+    if runtime_ready:
+        from caarma.registry import make_params
+
+        for slot in SLOTS:
+            spec: Component = getattr(config, slot)
+            if spec.name in KNOWN_COMPONENTS.get(slot, ()):
+                validate_component_spec(slot, spec.name, spec.params)
+            make_params(slot, spec.name, spec.params)
+    else:
+        for slot in SLOTS:
+            spec = getattr(config, slot)
+            validate_component_spec(slot, spec.name, spec.params)
+
+
+# ----------------------------------------------------------------------------------- identity & schema
+def to_dict(config: ExperimentConfig, scientific_only: bool = False) -> Dict[str, Any]:
+    """Serialize an ``ExperimentConfig`` to plain Python dicts/lists.
+
+    With ``scientific_only=True``, omits fields marked ``hash=False`` so ``run_hash`` depends only
+    on the scientific experiment definition.
+    """
+
+    def walk(obj: Any) -> Any:
+        if isinstance(obj, BaseModel):
+            out: Dict[str, Any] = {}
+            for name, info in type(obj).model_fields.items():
+                extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+                if scientific_only and not extra.get("hash", True):
+                    continue
+                out[name] = walk(getattr(obj, name))
+            return out
+        if isinstance(obj, dict):
+            return {k: walk(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [walk(v) for v in obj]
+        return obj
+
+    return walk(config)
+
+
+def run_hash(config: ExperimentConfig) -> str:
+    """sha256 of the canonical JSON of the scientific config (key order and paths do not matter)."""
+    canonical = json.dumps(to_dict(config, scientific_only=True), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def run_id(config: ExperimentConfig) -> str:
+    return f"{config.name}-{run_hash(config)[:8]}"
+
+
+__all__ = [
+    "Component",
+    "ComputeConfig",
+    "ConfigError",
+    "DataConfig",
+    "ExperimentConfig",
+    "OptimConfig",
+    "OutputConfig",
+    "SyntheticLossConfig",
+    "export_json_schema",
+    "load_config",
+    "run_hash",
+    "run_id",
+    "to_dict",
+]

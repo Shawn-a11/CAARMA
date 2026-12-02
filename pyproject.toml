@@ -1,0 +1,88 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "caarma"
+version = "0.2.0"
+description = "CAARMA / GeoVirt: config-driven speaker verification and hyperspherical virtual-speaker augmentation."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "numpy>=1.26",
+    "omegaconf>=2.3.0",
+    "pydantic>=2.7.0",
+    "PyYAML>=6.0",
+    "typer>=0.12.0",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch>=2.5.0",
+    "torchaudio>=2.5.0",
+    "pytorch-lightning==2.5.0.post0",
+    "transformers==4.47.1",
+    "speechbrain==1.0.3",
+    "soundfile>=0.12",
+    "scikit-learn>=1.4",
+    "scipy>=1.11",
+    "pandas>=2.1",
+    "librosa>=0.10.2",
+    "asteroid-filterbanks==0.4.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8.0",
+    "pyright>=1.1.380",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8.0",
+    "pyright>=1.1.380",
+]
+
+[project.scripts]
+caarma = "caarma.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/caarma"]
+
+# Cluster CUDA wheel index (used on Linux GPU clusters when installing the `train` extra via uv).
+# On NCSA Delta / PSC where PyTorch is preinstalled in a module, install lightweight core deps
+# into a --system-site-packages venv or run `pip install --no-deps --no-build-isolation -e .`.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
+]
+torchaudio = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'" },
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["src/caarma"]
+extraPaths = ["src", "."]
+typeCheckingMode = "standard"
+# GPU-only libraries (torch, lightning, transformers, speechbrain) are absent in CPU-only CI.
+reportMissingImports = "none"
+reportMissingModuleSource = "none"

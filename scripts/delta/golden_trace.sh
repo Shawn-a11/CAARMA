@@ -14,10 +14,10 @@ set -euo pipefail
 # Slurm starts the job in --chdir (the staged folder). SLURM_SUBMIT_DIR is where sbatch was called (the home
 # directory), so it must not be used (incident 2026-11-29, job 24729087).
 HERE="$(pwd)"
-test -f "$HERE/tools/golden_trace.py" -a -d "$HERE/caarma" || { echo "WRONG_WORKDIR $HERE"; exit 2; }
+test -f "$HERE/tools/golden_trace.py" -a -d "$HERE/src/caarma" || { echo "WRONG_WORKDIR $HERE"; exit 2; }
 OUT="$HERE/out"; mkdir -p "$OUT"
 ENV_DIR=/u/sge2/envs/caarma-pt28
-export HF_HOME=/u/sge2/hf_cache CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE"
+export HF_HOME=/u/sge2/hf_cache CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/src:$HERE"
 echo "COMMIT $(cat COMMIT 2>/dev/null || echo unknown)  NODE $(hostname)  START $(date -u +%FT%TZ)"
 
 module reset >/dev/null 2>&1
@@ -37,7 +37,8 @@ import importlib
 need = {"pytorch_lightning": "pytorch_lightning==2.5.0.post0", "transformers": "transformers==4.47.1",
         "speechbrain": "speechbrain==1.0.3", "soundfile": "soundfile", "sklearn": "scikit-learn",
         "scipy": "scipy", "pandas": "pandas", "yaml": "PyYAML", "librosa": "librosa>=0.10.2",
-        "asteroid_filterbanks": "asteroid_filterbanks==0.4.0"}
+        "asteroid_filterbanks": "asteroid_filterbanks==0.4.0",
+        "pydantic": "pydantic>=2.7.0", "omegaconf": "omegaconf>=2.3.0", "typer": "typer>=0.12.0"}
 for module, spec in need.items():
     try:
         importlib.import_module(module)
@@ -47,18 +48,19 @@ EOF
 if [ -s "$OUT/missing.txt" ]; then pip install --quiet $(cat "$OUT/missing.txt"); fi
 python -c "import torchaudio" 2>/dev/null || pip install --quiet --no-deps "torchaudio==$(python -c 'import torch;print(torch.__version__.split("+")[0])')"
 python - <<'EOF' | tee "$OUT/env.txt"
-import torch, torchaudio, pytorch_lightning, transformers, speechbrain
+import torch, torchaudio, pytorch_lightning, transformers, speechbrain, pydantic, omegaconf, typer
 print("torch", torch.__version__, "cuda", torch.version.cuda, "torchaudio", torchaudio.__version__,
       "lightning", pytorch_lightning.__version__, "transformers", transformers.__version__,
-      "speechbrain", speechbrain.__version__)
+      "speechbrain", speechbrain.__version__, "pydantic", pydantic.__version__,
+      "omegaconf", omegaconf.__version__, "typer", typer.__version__)
 EOF
 
 echo "== preflight: import every module the tests and trainers use (incident 2026-11-29, job 24745143)"
-python -c "import train_paper_aligned, caarma.train, caarma.components, caarma.components.lora, feature.fbanks, model.model_build, model.discriminator_mix, functions.loader, tools.fresh_crp_state" \
+python -c "import train_paper_aligned, caarma.cli, caarma.protocols, caarma.schemas, caarma.train, caarma.components, caarma.components.lora, feature.fbanks, model.model_build, model.discriminator_mix, functions.loader, tools.fresh_crp_state" \
   || { echo "PREFLIGHT_IMPORT_FAILED"; exit 3; }
 
 echo "== unit tests"
-python -m unittest -v tests.test_config_system tests.test_experiment_arms tests.test_component_parity tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator tests.test_remaining_components tests.test_identity_diffusion tests.test_geovirt tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt" || echo "UNIT_TESTS_FAILED"
+python -m unittest -v tests.test_config_system tests.test_experiment_arms tests.test_modern_packaging tests.test_component_parity tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator tests.test_remaining_components tests.test_identity_diffusion tests.test_geovirt tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt" || echo "UNIT_TESTS_FAILED"
 
 if [ "${TESTS_ONLY:-0}" = "1" ]; then echo "TESTS_ONLY: golden trace skipped"; echo "DONE $(date -u +%FT%TZ)"; exit 0; fi
 echo "== golden trace fp32"

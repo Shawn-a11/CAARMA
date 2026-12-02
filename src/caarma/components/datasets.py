@@ -43,7 +43,7 @@ class ManifestAudio:
     # ---------------------------------------------------------------- training / evaluation
     def train_dataset(self, data):
         from functions.dataset import Train_Dataset
-        return Train_Dataset(data.train_manifest, self.p.crop_seconds, do_augmentation=False, augmentation=None)
+        return Train_Dataset(data.train_manifest, self.p.crop_seconds, do_augmentation=False, augmentation=None)  # type: ignore[arg-type]
 
     def datamodule(self, data):
         from pytorch_lightning import LightningDataModule

@@ -1,6 +1,5 @@
 """Config system: composition, validation, hash identity. Torch-free except the last test."""
 
-import copy
 import os
 import textwrap
 import unittest

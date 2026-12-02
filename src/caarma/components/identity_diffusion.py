@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 import torch
 import torch.distributed as dist
@@ -271,6 +271,7 @@ class IdentityDiffusion(SyntheticGenerator):
         # Extra weights must not shift the run's random streams. They are initialised on the CPU, whose stream is
         # restored here; no torch.manual_seed, which would also reseed the GPU streams.
         with torch.random.fork_rng(devices=[]):
+            self.identity_net: Any
             if params.identity == "diffusion":
                 if params.subspace_dim > 0:
                     self.identity_net = Denoiser(params.subspace_dim, params.hidden, params.steps,
@@ -279,18 +280,18 @@ class IdentityDiffusion(SyntheticGenerator):
                     self.identity_net = Denoiser(self.dim, params.hidden, params.steps)
             else:
                 self.identity_net = None
-            self.utterance_net = Denoiser(self.dim, params.hidden, params.steps) \
+            self.utterance_net: Any = Denoiser(self.dim, params.hidden, params.steps) \
                 if params.recordings == "diffusion" or params.denoise_recordings else None
-        self.coordinate_net = None   # identity: coordinate; built in connect(), where the map size is known
-        self._structure = None       # the structure component in a tuple, so it is not registered a second time
-        self.spread = None           # fitted state of the distribution / residual recordings
-        self.ema_means = None        # (N, D) online EMA empirical unit speaker means (residual_base: ema_mean)
-        self._ema_pending = None     # detached (embeddings, labels) recorded during _g_step, applied in end_batch
-        self.subspace = None         # PCA subspace dict when subspace_dim > 0
-        self.bank = None             # {"z": (K, D) unit identities, "offset": (K, D) fixed offset noise}
-        self.record = None           # what the last refresh accepted and rejected
+        self.coordinate_net: Any = None   # identity: coordinate; built in connect(), where the map size is known
+        self._structure: Any = None       # the structure component in a tuple, so it is not registered a second time
+        self.spread: Any = None           # fitted state of the distribution / residual recordings
+        self.ema_means: Any = None        # (N, D) online EMA empirical unit speaker means (residual_base: ema_mean)
+        self._ema_pending: Any = None     # detached (embeddings, labels) recorded during _g_step, applied in end_batch
+        self.subspace: Any = None         # PCA subspace dict when subspace_dim > 0
+        self.bank: Any = None             # {"z": (K, D) unit identities, "offset": (K, D) fixed offset noise}
+        self.record: Any = None           # what the last refresh accepted and rejected
         self.batch_seed = params.seed
-        self._cached = None
+        self._cached: Any = None
 
     def connect(self, structure):
         if self.p.identity != "coordinate":
@@ -387,6 +388,7 @@ class IdentityDiffusion(SyntheticGenerator):
                 elif self.p.subspace_dim > 0:
                     if self.subspace is None:
                         self._update_subspace(directions.detach())
+                    assert self.subspace is not None
                     z_k = subspace_encode(directions[rows], self.subspace)
                     total = total + self.identity_net.loss(z_k, z_k.new_zeros((len(z_k), 0)), g)
                 else:
@@ -438,6 +440,8 @@ class IdentityDiffusion(SyntheticGenerator):
         g = torch.Generator(device=device).manual_seed(p.seed * 7_919 + epoch)
         if p.subspace_dim > 0 and self.subspace is None:
             self.subspace = fit_subspace(real, p.subspace_dim)
+        mean: Any = None
+        factor: Any = None
         if p.identity == "gaussian" and p.subspace_dim == 0:
             from criterion.reparam_speaker_generator import psd_factor
             mean = real.mean(0, keepdim=True)

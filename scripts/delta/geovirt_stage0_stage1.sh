@@ -12,11 +12,11 @@
 
 set -euo pipefail
 HERE="$(pwd)"
-test -f "$HERE/tools/golden_trace.py" -a -f "$HERE/tools/geovirt_subspace_offline_check.py" -a -d "$HERE/caarma" \
+test -f "$HERE/tools/golden_trace.py" -a -f "$HERE/tools/geovirt_subspace_offline_check.py" -a -d "$HERE/src/caarma" \
   || { echo "WRONG_WORKDIR $HERE"; exit 2; }
 OUT="$HERE/out"; mkdir -p "$OUT/stage1"
 ENV_DIR=/u/sge2/envs/caarma-pt28
-export HF_HOME=/u/sge2/hf_cache CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE"
+export HF_HOME=/u/sge2/hf_cache CUBLAS_WORKSPACE_CONFIG=:4096:8 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/src:$HERE"
 echo "COMMIT $(cat COMMIT 2>/dev/null || echo unknown)  NODE $(hostname)  START $(date -u +%FT%TZ)"
 
 module reset >/dev/null 2>&1
@@ -27,20 +27,30 @@ if [ ! -x "$ENV_DIR/bin/python" ]; then
   python -m venv --system-site-packages "$ENV_DIR"
 fi
 source "$ENV_DIR/bin/activate"
+python - <<'EOF' > "$OUT/missing.txt"
+import importlib
+for module, spec in (("pydantic", "pydantic>=2.7.0"), ("omegaconf", "omegaconf>=2.3.0"), ("typer", "typer>=0.12.0")):
+    try:
+        importlib.import_module(module)
+    except Exception:
+        print(spec)
+EOF
+if [ -s "$OUT/missing.txt" ]; then pip install --quiet $(cat "$OUT/missing.txt"); fi
 python - <<'EOF' | tee "$OUT/env.txt"
-import torch, torchaudio, pytorch_lightning, transformers, speechbrain, yaml
+import torch, torchaudio, pytorch_lightning, transformers, speechbrain, yaml, pydantic, omegaconf, typer
 print("torch", torch.__version__, "cuda", torch.version.cuda, "torchaudio", torchaudio.__version__,
       "lightning", pytorch_lightning.__version__, "transformers", transformers.__version__,
-      "speechbrain", speechbrain.__version__)
+      "speechbrain", speechbrain.__version__, "pydantic", pydantic.__version__,
+      "omegaconf", omegaconf.__version__, "typer", typer.__version__)
 EOF
 
 FAIL=0
 
 echo "== preflight imports"
-python -c "import train_paper_aligned, caarma.train, caarma.components, caarma.components.lora, feature.fbanks, model.model_build, model.discriminator_mix, functions.loader, tools.fresh_crp_state, tools.geovirt_subspace_offline_check" \
+python -c "import train_paper_aligned, caarma.cli, caarma.protocols, caarma.schemas, caarma.train, caarma.components, caarma.components.lora, feature.fbanks, model.model_build, model.discriminator_mix, functions.loader, tools.fresh_crp_state, tools.geovirt_subspace_offline_check" \
   || { echo "PREFLIGHT_IMPORT_FAILED"; exit 3; }
 
-echo "== Stage 0a: unit tests (including tests.test_geovirt)"
+echo "== Stage 0a: unit tests (including tests.test_geovirt and tests.test_modern_packaging)"
 if [ "${STAGE1_ONLY:-0}" = "1" ]; then
   if ! python -m unittest -v tests.test_geovirt 2>&1 | tee "$OUT/unit_tests.txt"; then
     echo "UNIT_TESTS_FAILED"
@@ -48,7 +58,7 @@ if [ "${STAGE1_ONLY:-0}" = "1" ]; then
   fi
 else
   if ! python -m unittest -v \
-      tests.test_config_system tests.test_experiment_arms tests.test_component_parity \
+      tests.test_config_system tests.test_experiment_arms tests.test_modern_packaging tests.test_component_parity \
       tests.test_new_slots tests.test_reparam_speaker_generator tests.test_crp_generator \
       tests.test_remaining_components tests.test_identity_diffusion tests.test_geovirt \
       tests.test_trainer_smoke 2>&1 | tee "$OUT/unit_tests.txt"; then

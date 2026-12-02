@@ -1,0 +1,32 @@
+name: CI (CPU lint, types, config & packaging tests)
+
+on:
+  push:
+    branches: ["main", "feat/*", "refactor/*"]
+  pull_request:
+
+jobs:
+  quality-and-config-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Install core + dev dependencies (CPU-only, no torch)
+        run: uv sync --python 3.11 --group dev
+
+      - name: Ruff lint
+        run: uv run --no-sync ruff check src tests/test_modern_packaging.py tests/test_config_system.py tests/test_experiment_arms.py
+
+      - name: Pyright type & Protocol check
+        run: uv run --no-sync pyright
+
+      - name: Torch-free unit tests (config, experiment arms, packaging, CLI, run_hash parity)
+        run: uv run --no-sync pytest -v tests/test_config_system.py tests/test_experiment_arms.py tests/test_modern_packaging.py

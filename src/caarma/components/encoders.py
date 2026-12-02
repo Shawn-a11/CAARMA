@@ -106,7 +106,12 @@ class ReDimNet2(SpeakerEncoder):
         super().__init__()
         import sys
         from pathlib import Path
-        root = Path(__file__).resolve().parents[2] / "third_party" / "redimnet2_official"
+        here = Path(__file__).resolve()
+        root = next(
+            (p / "third_party" / "redimnet2_official" for p in (*here.parents, Path.cwd())
+             if (p / "third_party" / "redimnet2_official").is_dir()),
+            here.parents[3] / "third_party" / "redimnet2_official",
+        )
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
         from redimnet2.redimnet2 import ReDimNet2Wrap
@@ -167,7 +172,8 @@ class ReDimNet2(SpeakerEncoder):
                     module.eval()
         return self
 
-    def forward(self, waveform):
+    def forward(self, features):
+        waveform = features
         if waveform.ndim == 3 and waveform.size(1) == 1:
             waveform = waveform.squeeze(1)
         embedding = self.net(waveform)

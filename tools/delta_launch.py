@@ -21,12 +21,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+for _p in (ROOT / "src", ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 FACTOR = {"gpuA40x4": 0.5, "gpuA40x4-preempt": 0.25, "gpuA100x4": 1.0, "gpuA100x4-preempt": 0.5,
           "gpuA100x8": 1.5, "gpuH200x8": 3.0}
 PATHS_ENV = ROOT / "scripts/delta/paths.env"
-SNAPSHOT_PATHS = ["caarma", "configs", "criterion", "model", "feature", "functions", "helper", "tools", "tests"]
+SNAPSHOT_PATHS = ["src", "pyproject.toml", "configs", "criterion", "model", "feature", "functions", "helper", "tools", "tests", "third_party"]
 JOB = """#!/bin/bash
 #SBATCH --job-name={run_id}
 #SBATCH --account=bcey-delta-gpu
@@ -35,12 +37,12 @@ JOB = """#!/bin/bash
 #SBATCH --cpus-per-task={cpus}
 #SBATCH --mem={mem}g
 set -euo pipefail
-test -f caarma/train.py -a -f COMMIT || {{ echo "WRONG_WORKDIR $(pwd)"; exit 2; }}   # Slurm --chdir = staged folder
+test -f src/caarma/train.py -a -f COMMIT || {{ echo "WRONG_WORKDIR $(pwd)"; exit 2; }}   # Slurm --chdir = staged folder
 module reset >/dev/null 2>&1
 module load pytorch-conda/2.8
 source /u/sge2/envs/caarma-pt28/bin/activate
 set -a; source scripts/delta/paths.env; set +a
-export PYTHONPATH="$(pwd)" PYTHONDONTWRITEBYTECODE=1 HF_HOME=/u/sge2/hf_cache
+export PYTHONPATH="$(pwd)/src:$(pwd)" PYTHONDONTWRITEBYTECODE=1 HF_HOME=/u/sge2/hf_cache
 echo "COMMIT $(cat COMMIT)  RUN {run_id}  HASH {run_hash}  NODE $(hostname)  START $(date -u +%FT%TZ)"
 python -m caarma.train --config {config}
 echo "DONE $(date -u +%FT%TZ)"

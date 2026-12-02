@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 from torch import nn
@@ -58,8 +59,8 @@ class CRPGenerator(SyntheticGenerator):
             crp_alpha=params.alpha, crp_topk=params.topk, reuse_policy="popularity",
             source_policy=params.source_policy, observations_per_visit=1,
             source_history_size=params.source_history_size, fresh_start_epoch=params.fresh_start_epoch)
-        self.cache = None
-        self.paths = None
+        self.cache: dict[str, Any] | None = None
+        self.paths: Any = None
         self.bootstrap_fallbacks = 0
 
     # ---------------------------------------------------------------- lifecycle

@@ -26,7 +26,9 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+for _p in (ROOT / "src", ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 NUM_SPEAKERS, BATCH, SECONDS, RATE = 60, 50, 3.0, 16000
 

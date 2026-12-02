@@ -19,7 +19,6 @@ from typing import Any, Dict, Tuple
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 
 from caarma.components.base import RealismCritic
 from caarma.registry import ConfigError, build, register

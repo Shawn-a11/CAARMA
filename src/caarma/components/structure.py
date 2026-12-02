@@ -88,7 +88,7 @@ def _gather_rows(*tensors):
         padded[: len(t)] = t
         parts = [torch.empty_like(padded) for _ in sizes]
         dist.all_gather(parts, padded.contiguous())
-        out.append(torch.cat([part[:n] for part, n in zip(parts, sizes)]))
+        out.append(torch.cat([part[:n] for part, n in zip(parts, sizes, strict=False)]))
     return tuple(out)
 
 
@@ -185,7 +185,11 @@ class PaCMAPStructure(StructureLoss):
     def _loss(self, embeddings, labels):
         p = self.p
         units = torch.nn.functional.normalize(embeddings.float(), dim=1)
-        layout = self.head if p.space == "map" else (lambda u: p.scale * u)
+        if p.space == "map":
+            assert self.head is not None
+            layout = self.head
+        else:
+            layout = lambda u: p.scale * u  # noqa: E731
         y = layout(units if p.train_encoder else units.detach())  # where the loss is computed
         n = y.shape[0]
         d2 = torch.cdist(y, y).pow(2) + 1.0                     # loss distances

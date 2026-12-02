@@ -23,6 +23,7 @@ import random
 import subprocess
 import time
 from argparse import ArgumentParser
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,16 @@ import caarma.components  # noqa: F401  (registers implementations)
 from caarma.config import ExperimentConfig, load_config, run_hash, run_id, to_dict
 from caarma.registry import ConfigError, build
 
-ROOT = Path(__file__).resolve().parents[1]
+
+def _find_repo_root() -> Path:
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "pyproject.toml").is_file() or (parent / "configs").is_dir():
+            return parent
+    return here.parents[2]
+
+
+ROOT = _find_repo_root()
 
 
 def optimizer_learning_rate(base_lr, update_step, warmup_steps, current_epoch, decay_after_epoch, decay_gamma):
@@ -128,6 +138,7 @@ class CaarmaTask(LightningModule):
         synthetic = self.generator.generate(embedding, label, self.loss.W)
         shared = (synthetic is not None and self.config.synthetic.shared_softmax
                   and self.current_epoch >= self.config.synthetic.shared_start_epoch)
+        syn_loss = None
         if shared:
             real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic)
             total = real_loss + self.synthetic_weight * syn_loss
@@ -135,6 +146,7 @@ class CaarmaTask(LightningModule):
             syn_loss, _ = self.loss.synthetic(synthetic)
             total = total + self.synthetic_weight * syn_loss
         if synthetic is not None:
+            assert syn_loss is not None
             self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
             if self.critic.active:
                 g_loss = self.critic.g_loss(embedding, critic_view.embeddings)
@@ -287,6 +299,7 @@ class CaarmaTask(LightningModule):
         self.index_mapping[batch["path"][0]] = batch_idx
 
     def _scores(self, index_mapping, eval_vectors):
+        assert self.trials is not None
         root = self.config.data.eval_root
         labels, scores = [], []
         for item in self.trials:
@@ -305,7 +318,7 @@ class CaarmaTask(LightningModule):
             dist.all_gather_object(vectors, self.eval_vectors)
             dist.all_gather_object(mappings, self.index_mapping)
             index_mapping, offset = {}, 0
-            for v, m in zip(vectors, mappings):
+            for v, m in zip(vectors, mappings, strict=False):
                 index_mapping.update({path: offset + i for path, i in m.items()})
                 offset += len(v)
             eval_vectors = np.vstack(vectors)
@@ -348,22 +361,17 @@ def git_commit() -> str:
         return "unknown"
 
 
-def main():
-    parser = ArgumentParser()
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--smoke-steps", type=int, default=0, help="N training steps, no validation/checkpoints")
-    args = parser.parse_args()
-
-    config = load_config(args.config, validate_components=True)
+def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smoke_steps: int = 0) -> None:
+    config = load_config(config_path, overrides=overrides, validate_components=True)
     identity = run_id(config)
     run_dir = Path(config.output.run_root) / (identity + (f"-{config.output.rerun_tag}" if config.output.rerun_tag else ""))
-    if (run_dir / "result.json").exists() and not args.smoke_steps:
+    if (run_dir / "result.json").exists() and not smoke_steps:
         raise SystemExit(f"{run_dir} already has result.json; set output.rerun_tag to run this config again")
     run_dir.mkdir(parents=True, exist_ok=True)
     num_speakers = count_speakers(config.data.train_manifest) if config.data.num_speakers == "auto" \
         else int(config.data.num_speakers)
     meta = {"run_id": identity, "run_hash": run_hash(config), "commit": git_commit(), "num_speakers": num_speakers,
-            "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "smoke_steps": args.smoke_steps,
+            "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "smoke_steps": smoke_steps,
             "torch": torch.__version__, "cuda": torch.version.cuda}
     (run_dir / "resolved_config.json").write_text(json.dumps(to_dict(config), indent=1, sort_keys=True))
     (run_dir / "run.json").write_text(json.dumps(meta, indent=1))
@@ -377,7 +385,7 @@ def main():
         missing, unexpected = task.load_state_dict(map_legacy_state_dict(state), strict=False)
         print(f"INIT_CHECKPOINT {config.init_checkpoint} missing={len(missing)} unexpected={len(unexpected)}")
 
-    smoke = args.smoke_steps > 0
+    smoke = smoke_steps > 0
     checkpoint = ModelCheckpoint(monitor="cosine_eer", save_top_k=config.output.save_top_k, mode="min",
                                  filename="{epoch}_{cosine_eer:.2f}", dirpath=str(run_dir / "checkpoints"),
                                  save_last=True)
@@ -389,7 +397,7 @@ def main():
         logger=False, num_sanity_val_steps=0, sync_batchnorm=c.sync_batchnorm, precision=c.precision,
         callbacks=[] if smoke else [checkpoint], enable_checkpointing=not smoke, default_root_dir=str(run_dir),
         reload_dataloaders_every_n_epochs=1, log_every_n_steps=25, benchmark=True, deterministic=False,
-        max_steps=args.smoke_steps if smoke else -1, limit_val_batches=0 if smoke else 1.0)
+        max_steps=smoke_steps if smoke else -1, limit_val_batches=0 if smoke else 1.0)
     trainer.fit(task, datamodule=datamodule)
 
     if trainer.is_global_zero and not smoke:
@@ -398,6 +406,15 @@ def main():
                   "best_eer": None if best is None else float(best), "best_checkpoint": checkpoint.best_model_path}
         (run_dir / "result.json").write_text(json.dumps(result, indent=1))
         print("RESULT " + json.dumps(result))
+
+
+def main():
+    parser = ArgumentParser()
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--smoke-steps", type=int, default=0, help="N training steps, no validation/checkpoints")
+    parser.add_argument("overrides", nargs="*", help="Optional OmegaConf dotlist overrides (e.g. optim.lr=1e-3)")
+    args = parser.parse_args()
+    run_training(args.config, overrides=args.overrides, smoke_steps=args.smoke_steps)
 
 
 if __name__ == "__main__":

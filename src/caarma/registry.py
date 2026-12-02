@@ -1,12 +1,12 @@
-"""Registry of swappable components.
+"""Registry of swappable components (composition via Protocols, no base-class inheritance required).
 
 Every part of the model sits in a named slot. An implementation registers itself under a slot and a
-name, declares its parameters as a dataclass, and is built from a config entry
-``{name: <registered name>, params: {...}}``. Adding a method means adding one registered class;
-the trainer never changes.
+name, declares its parameters as either a Pydantic v2 ``BaseModel`` or a ``dataclass``, and is built
+from a config entry ``{name: <registered name>, params: {...}}`` (``type`` is accepted as an alias
+for ``name``). Adding a method means adding one registered class; the trainer never changes.
 
     @register("generator", "midpoint")
-    class MidpointGenerator(SyntheticGenerator):
+    class MidpointGenerator:
         Params = MidpointParams
 """
 
@@ -16,6 +16,8 @@ import dataclasses
 import typing
 from typing import Any, Callable, Dict, Type
 
+from pydantic import BaseModel, ValidationError
+
 SLOTS = ("dataset", "features", "encoder", "loss", "generator", "critic", "structure")
 
 _REGISTRY: Dict[str, Dict[str, type]] = {slot: {} for slot in SLOTS}
@@ -23,6 +25,10 @@ _REGISTRY: Dict[str, Dict[str, type]] = {slot: {} for slot in SLOTS}
 
 class ConfigError(ValueError):
     """A config that cannot be run as written."""
+
+
+def _is_pydantic_model(obj: Any) -> bool:
+    return isinstance(obj, type) and issubclass(obj, BaseModel)
 
 
 def check_type(value: Any, hint: Any, where: str) -> None:
@@ -77,9 +83,11 @@ def register(slot: str, name: str) -> Callable[[type], type]:
     def decorator(cls: type) -> type:
         if name in _REGISTRY[slot]:
             raise ConfigError(f"{slot}/{name} is registered twice")
-        if not dataclasses.is_dataclass(getattr(cls, "Params", None)):
-            raise ConfigError(f"{cls.__name__} needs a dataclass attribute Params")
-        cls.slot, cls.registered_name = slot, name
+        params_cls = getattr(cls, "Params", None)
+        if not (dataclasses.is_dataclass(params_cls) or _is_pydantic_model(params_cls)):
+            raise ConfigError(f"{cls.__name__} needs a Pydantic BaseModel or dataclass attribute Params")
+        cls.slot = slot  # type: ignore[attr-defined]
+        cls.registered_name = name  # type: ignore[attr-defined]
         _REGISTRY[slot][name] = cls
         return cls
 
@@ -98,29 +106,46 @@ def lookup(slot: str, name: str) -> type:
     return _REGISTRY[slot][name]
 
 
-def make_params(slot: str, name: str, params: Dict[str, Any] | None):
-    """Validate ``params`` against the implementation's Params dataclass (unknown keys rejected)."""
+def make_params(slot: str, name: str, params: Dict[str, Any] | None) -> Any:
+    """Validate ``params`` against the implementation's Params model or dataclass (unknown keys rejected)."""
     cls = lookup(slot, name)
-    fields = {f.name: f for f in dataclasses.fields(cls.Params)}
+    params_cls = cls.Params  # type: ignore[attr-defined]
     given = dict(params or {})
+
+    if _is_pydantic_model(params_cls):
+        from caarma.schemas import format_validation_error
+
+        try:
+            instance = params_cls.model_validate(given)
+        except ValidationError as err:
+            raise ConfigError(format_validation_error(err, f"{slot}/{name}")) from err
+        check = getattr(instance, "check", None)
+        if callable(check):
+            check()
+        return instance
+
+    fields = {f.name: f for f in dataclasses.fields(params_cls)}
     unknown = sorted(set(given) - set(fields))
     if unknown:
         raise ConfigError(f"{slot}/{name}: unknown params {unknown}; allowed {sorted(fields)}")
-    missing = [n for n, f in fields.items() if n not in given
-               and f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING]
+    missing = [
+        n
+        for n, f in fields.items()
+        if n not in given and f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+    ]
     if missing:
         raise ConfigError(f"{slot}/{name}: missing params {missing}")
-    hints = typing.get_type_hints(cls.Params)
+    hints = typing.get_type_hints(params_cls)
     for key, value in given.items():
         check_type(value, hints[key], f"{slot}/{name}.params.{key}")
-    instance = cls.Params(**given)
+    instance = params_cls(**given)
     check = getattr(instance, "check", None)
     if callable(check):
         check()
     return instance
 
 
-def build(slot: str, name: str, params: Dict[str, Any] | None, **context: Any):
+def build(slot: str, name: str, params: Dict[str, Any] | None, **context: Any) -> Any:
     """Build a registered component; ``context`` carries run-level facts (num_speakers, embedding_dim, ...)."""
-    cls: Type = lookup(slot, name)
+    cls: Type[Any] = lookup(slot, name)
     return cls(make_params(slot, name, params), **context)
