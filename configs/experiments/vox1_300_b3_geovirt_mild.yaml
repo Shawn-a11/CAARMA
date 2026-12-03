@@ -1,0 +1,24 @@
+# Vox1-300 surgical 4-arm test — Arm B3_mild: GeoVirt PPCA + EMA mu_y + Differentiable Riemannian Parallel Transport
+# with MILD virtual-to-real ratio (K_active = 50 pos + 750 neg = 800 ~ 2.67x of 300 real speakers, target neg/pos ~ 0.03x-0.05x).
+# Branched from B0 before_ep16.ckpt. Never uses CUB's 82:1 / 0.22x over-compression regime.
+base: vox1_300_b0.yaml
+name: vox1_300_b3_geovirt_mild
+generator:
+  name: identity_diffusion
+  params:
+    identity: gaussian
+    recordings: residual
+    residual_base: ema_mean
+    use_identity_offset: false
+    borrow_gradient: true
+    subspace_dim: 32
+    subspace_residual: isotropic
+    bank_size: 1000
+    classes_per_batch: 50
+    neg_classes_per_batch: 750
+    mutual_crowding: none
+    joint: false
+synthetic:
+  weight: 0.1
+  shared_softmax: true
+  shared_start_epoch: 16

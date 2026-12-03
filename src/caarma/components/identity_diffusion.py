@@ -305,6 +305,7 @@ class IdentityDiffusion(SyntheticGenerator):
         self._last_batch_metrics: dict[str, float] | None = None
         self._epoch_syn_cos: list[float] = []
         self._epoch_real_cos: list[float] = []
+        self._epoch_neg_pos: list[float] = []
 
     def connect(self, structure):
         if self.p.identity != "coordinate":
@@ -419,6 +420,7 @@ class IdentityDiffusion(SyntheticGenerator):
         p = self.p
         self._epoch_syn_cos = []
         self._epoch_real_cos = []
+        self._epoch_neg_pos = []
         real = F.normalize(class_weights.detach().float().t(), dim=1)
         due = epoch >= p.start_epoch and p.refresh_every > 0 and (epoch - p.start_epoch) % p.refresh_every == 0
         if p.subspace_dim > 0 and (self.subspace is None or epoch == 0 or due):
@@ -601,18 +603,27 @@ class IdentityDiffusion(SyntheticGenerator):
                 else:
                     tangent = transported
                 samples = exp_map(base, tangent)
+            active_w = self._active_weights(z, chosen, neg, class_weights.dtype)
             with torch.no_grad():
                 syn_med = float((F.normalize(samples.detach().float(), dim=1) * base).sum(dim=1).median().item())
                 real_med = float((x.detach().float() * own.detach().float()).sum(dim=1).median().item())
+                # Online real-sample virtual negative/positive softmax weight ratio (s=30, m=0.2 diagnostic)
+                x_all = F.normalize(embeddings.detach().float(), dim=1)
+                w_all = F.normalize(class_weights.detach().float().t(), dim=1)
+                pos_c = (x_all * w_all[labels.to(device)]).sum(dim=1)
+                v_cos = x_all @ active_w.detach().float()
+                neg_pos_med = float(torch.exp((30.0 * (v_cos - (pos_c - 0.2)[:, None])).clamp(-40.0, 40.0)).sum(dim=1).median().item())
                 self._last_batch_metrics = {
                     "syn_intraclass_cos_med": syn_med,
                     "real_intraclass_cos_med": real_med,
+                    "neg_pos_sum_med": neg_pos_med,
+                    "k_active": float(active_w.shape[1]),
                 }
                 if torch.is_grad_enabled():
                     self._epoch_syn_cos.append(syn_med)
                     self._epoch_real_cos.append(real_med)
-        return SyntheticBatch(embeddings=samples, labels=index,
-                              class_weights=self._active_weights(z, chosen, neg, class_weights.dtype))
+                    self._epoch_neg_pos.append(neg_pos_med)
+        return SyntheticBatch(embeddings=samples, labels=index, class_weights=active_w)
 
     @torch.no_grad()
     def _recordings(self, device, dtype):
@@ -697,5 +708,6 @@ class IdentityDiffusion(SyntheticGenerator):
         if self._epoch_syn_cos:
             summary["syn_intraclass_cos_med"] = float(sum(self._epoch_syn_cos) / len(self._epoch_syn_cos))
             summary["real_intraclass_cos_med"] = float(sum(self._epoch_real_cos) / len(self._epoch_real_cos))
+            summary["neg_pos_sum_med"] = float(sum(self._epoch_neg_pos) / len(self._epoch_neg_pos))
             summary["transport_mode"] = self.p.transport_mode
         return summary

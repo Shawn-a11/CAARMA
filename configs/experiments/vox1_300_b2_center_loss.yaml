@@ -1,0 +1,7 @@
+# Vox1-300 surgical 4-arm test — Arm B2: Spherical Center Loss control (branched from B0 before_ep16.ckpt).
+# Uses the exact same ep-16 fit() empirical unit speaker means mu_y and online EMA momentum (0.9) as GeoVirt.
+base: vox1_300_b0.yaml
+name: vox1_300_b2_center_loss
+structure:
+  name: center_loss
+  params: {weight: 0.1, start_epoch: 16, ema_momentum: 0.9}

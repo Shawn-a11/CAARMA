@@ -1,0 +1,7 @@
+# Vox1-300 surgical 4-arm test — Arm B4_mild: Detached GeoVirt (same mild K_active=800 virtual prototypes & Riemannian samples,
+# gradient cut before encoder). Separates static virtual-prototype boundary shaping from Riemannian transport encoder gradient.
+base: vox1_300_b3_geovirt_mild.yaml
+name: vox1_300_b4_geovirt_mild_detached
+generator:
+  params:
+    borrow_gradient: false
