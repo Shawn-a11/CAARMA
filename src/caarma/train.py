@@ -49,11 +49,23 @@ def _find_repo_root() -> Path:
 ROOT = _find_repo_root()
 
 
-def optimizer_learning_rate(base_lr, update_step, warmup_steps, current_epoch, decay_after_epoch, decay_gamma):
-    """Pre-update LR: linear warm-up by update count, then one step decay after an epoch (3.11 trainer)."""
+def optimizer_learning_rate(
+    base_lr,
+    update_step,
+    warmup_steps,
+    current_epoch,
+    decay_after_epoch,
+    decay_gamma,
+    step_size_epochs=None,
+):
+    """Pre-update LR: linear warm-up by update count, plus either StepLR (3.09) or single-milestone decay (3.11)."""
     warmup = min(1.0, float(update_step + 1) / float(max(1, warmup_steps))) if warmup_steps else 1.0
-    decay = float(decay_gamma) if decay_after_epoch is not None and int(current_epoch) >= int(decay_after_epoch) \
-        else 1.0
+    if step_size_epochs is not None:
+        decay = float(decay_gamma) ** (int(current_epoch) // int(step_size_epochs))
+    elif decay_after_epoch is not None and int(current_epoch) >= int(decay_after_epoch):
+        decay = float(decay_gamma)
+    else:
+        decay = 1.0
     return float(base_lr) * warmup * decay
 
 
@@ -103,7 +115,7 @@ class CaarmaTask(LightningModule):
     def _lr(self, base, count, warmup):
         o = self.config.optim
         return optimizer_learning_rate(base, int(count.item()), warmup, self.current_epoch,
-                                       o.decay_after_epoch, o.decay_gamma)
+                                       o.decay_after_epoch, o.decay_gamma, o.step_size_epochs)
 
     def _d_step(self, opt_d, waveform, label):
         self.toggle_optimizer(opt_d)

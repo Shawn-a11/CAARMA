@@ -1,0 +1,80 @@
+# Original CAARMA 3.09 author recipe (main @ 026e145: train.py + config.yaml), self-contained YAML.
+# Matches main's StepLR (step_size=4, gamma=0.5), init_lr=1e-3, discriminator_lr=1e-5 (init_lr * 0.01),
+# 5G:1D pretrain_epochs=15 then alternating 1D:1G (source_state_machine), mean BCE reduction, and SyncBatchNorm=true.
+
+name: caarma_3p09
+
+data:
+  train_manifest: ${CAARMA_TRAIN_MANIFEST}
+  trial_path: ${CAARMA_TRIAL_PATH}
+  eval_root: ${CAARMA_VOX1_EVAL_ROOT}
+  model_cache_dir: ${CAARMA_HUBERT_CACHE}
+  num_speakers: auto
+  batch_size: 50
+  num_workers: 4
+
+dataset:
+  name: manifest_audio
+  params: {crop_seconds: 3.0, sample_rate: 16000, shuffle: true}
+
+features:
+  name: fbank
+  params: {n_mels: 80}
+
+encoder:
+  name: mfa_conformer
+  params: {embedding_dim: 192, num_blocks: 6, output_size: 256}
+
+loss:
+  name: am_softmax
+  params: {margin: 0.2, scale: 30.0}
+
+generator:
+  name: midpoint
+
+critic:
+  name: hubert_mixup_d
+  params:
+    hubert_model_name: facebook/hubert-large-ls960-ft
+    freeze_hubert: false
+    lr: 1.0e-5
+    betas: [0.5, 0.999]
+    schedule: source_state_machine
+    pretrain_epochs: 15
+    pretrain_g_steps: 5
+    reduction: mean
+    lambda_mode: dynamic
+    lambda_init: 0.25
+    lambda_floor: 1.0e-4
+    lambda_cap: 0.01
+    lambda_pretrain: 5.0e-4
+
+structure:
+  name: none
+
+synthetic:
+  weight: inverse_num_speakers
+  shared_softmax: false
+  shared_start_epoch: 0
+
+optim:
+  lr: 1.0e-3
+  weight_decay: 1.0e-7
+  warmup_steps: 2000
+  decay_after_epoch: null
+  step_size_epochs: 4
+  decay_gamma: 0.5
+  epochs: 30
+
+compute:
+  devices: 4
+  num_nodes: 1
+  precision: 16-mixed
+  seed: 42
+  sync_batchnorm: true
+
+output:
+  run_root: ${CAARMA_RUN_ROOT}
+  title: caarma_3p09
+  save_top_k: 3
+  use_wandb: false

@@ -116,6 +116,7 @@ class OptimConfig(_StrictConfigModel):
     weight_decay: StrictFloatVal = 1e-7
     warmup_steps: StrictIntVal = 2000
     decay_after_epoch: Optional[StrictIntVal] = 16
+    step_size_epochs: Optional[StrictIntVal] = Field(default=None, json_schema_extra={"omit_if_none": True})
     decay_gamma: StrictFloatVal = 0.5
     epochs: StrictIntVal = 30
 
@@ -125,6 +126,10 @@ class OptimConfig(_StrictConfigModel):
             raise ValueError("optim: lr > 0, weight_decay >= 0, warmup_steps >= 0, epochs >= 1")
         if not 0 < self.decay_gamma <= 1:
             raise ValueError("optim.decay_gamma must be in (0, 1]")
+        if self.step_size_epochs is not None and self.step_size_epochs < 1:
+            raise ValueError("optim.step_size_epochs must be >= 1")
+        if self.step_size_epochs is not None and self.decay_after_epoch is not None:
+            raise ValueError("optim: set either step_size_epochs (StepLR) or decay_after_epoch (single decay), not both")
         return self
 
 
@@ -363,7 +368,10 @@ def to_dict(config: ExperimentConfig, scientific_only: bool = False) -> Dict[str
                 extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
                 if scientific_only and not extra.get("hash", True):
                     continue
-                out[name] = walk(getattr(obj, name))
+                val = getattr(obj, name)
+                if scientific_only and extra.get("omit_if_none") and val is None:
+                    continue
+                out[name] = walk(val)
             return out
         if isinstance(obj, dict):
             return {k: walk(v) for k, v in obj.items()}

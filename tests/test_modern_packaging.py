@@ -369,6 +369,42 @@ class ModernPackagingTest(unittest.TestCase):
         self.assertEqual(steps, 185)
         self.assertEqual(warmup, 500)
 
+    def test_caarma_3p09_config_and_cli_check_show_diff(self) -> None:
+        cfg309 = load_config(ROOT / "configs/experiments/caarma_3p09.yaml", validate_components=True)
+        cfg311 = load_config(ROOT / "configs/experiments/caarma_3p11.yaml", validate_components=True)
+        self.assertEqual(cfg309.optim.lr, 1e-3)
+        self.assertEqual(cfg309.optim.step_size_epochs, 4)
+        self.assertIsNone(cfg309.optim.decay_after_epoch)
+        self.assertEqual(cfg309.critic.params["schedule"], "source_state_machine")
+        self.assertEqual(cfg309.critic.params["reduction"], "mean")
+        self.assertEqual(cfg309.critic.params["lr"], 1e-5)
+        self.assertTrue(cfg309.compute.sync_batchnorm)
+        self.assertNotEqual(run_hash(cfg309), run_hash(cfg311))
+
+        # Cannot set both step_size_epochs and decay_after_epoch
+        bad_sched = self.write("bad_sched.yaml", "base: base.yaml\nname: bad_sched\noptim: {step_size_epochs: 4}\n")
+        with self.assertRaisesRegex(ConfigError, "step_size_epochs"):
+            load_config(bad_sched, validate_components=True)
+
+        runner = CliRunner()
+        p309 = str(ROOT / "configs/experiments/caarma_3p09.yaml")
+        p311 = str(ROOT / "configs/experiments/caarma_3p11.yaml")
+
+        res_check = runner.invoke(app, ["check", p309])
+        self.assertEqual(res_check.exit_code, 0, res_check.output)
+        self.assertIn(f"OK caarma_3p09 (hash {run_hash(cfg309)[:8]})", res_check.output)
+
+        res_show = runner.invoke(app, ["show", p309])
+        self.assertEqual(res_show.exit_code, 0, res_show.output)
+        self.assertIn("step_size_epochs: 4", res_show.output)
+        self.assertIn(run_hash(cfg309), res_show.output)
+
+        res_diff = runner.invoke(app, ["diff", p309, p311, "--scientific-only"])
+        self.assertEqual(res_diff.exit_code, 0, res_diff.output)
+        self.assertIn("optim.lr: 0.001 -> 0.002", res_diff.output)
+        self.assertIn("optim.step_size_epochs: 4 -> <unset>", res_diff.output)
+        self.assertIn('critic.params.schedule: "source_state_machine" -> "paired"', res_diff.output)
+
 
 if __name__ == "__main__":
     unittest.main()

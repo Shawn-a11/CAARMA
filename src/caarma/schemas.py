@@ -563,8 +563,17 @@ class OptimSchema(_StrictModel):
     weight_decay: StrictFloatVal = 1e-7
     warmup_steps: StrictIntVal = 2000
     decay_after_epoch: StrictIntVal | None = 16
+    step_size_epochs: StrictIntVal | None = None
     decay_gamma: StrictFloatVal = 0.5
     epochs: StrictIntVal = 30
+
+    @model_validator(mode="after")
+    def _check(self) -> OptimSchema:
+        if self.step_size_epochs is not None and self.step_size_epochs < 1:
+            raise ValueError("optim.step_size_epochs must be >= 1")
+        if self.step_size_epochs is not None and self.decay_after_epoch is not None:
+            raise ValueError("optim: set either step_size_epochs (StepLR) or decay_after_epoch (single decay), not both")
+        return self
 
 
 class ComputeSchema(_StrictModel):
