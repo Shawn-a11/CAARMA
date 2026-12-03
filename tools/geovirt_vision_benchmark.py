@@ -510,9 +510,14 @@ def main():
     runs = []
     for arm in arms:
         for seed in seeds:
-            res = run_one(arm, seed, train_items, test_items, num_classes, args, device)
+            run_file = args.out / f"{args.dataset}_{arm}_seed{seed}.json"
+            if run_file.is_file():
+                res = json.loads(run_file.read_text())
+                print(f"[RESUME] Skipping completed {args.dataset} | {arm} | seed={seed} (last R@1={res['last_epoch']['R@1']:.2f})", flush=True)
+            else:
+                res = run_one(arm, seed, train_items, test_items, num_classes, args, device)
+                run_file.write_text(json.dumps(res, indent=2))
             runs.append(res)
-            (args.out / f"{args.dataset}_{arm}_seed{seed}.json").write_text(json.dumps(res, indent=2))
 
     # Aggregate Mean +/- Std per arm (last-epoch R@1 and last-3-epoch mean R@1)
     summary = {}
