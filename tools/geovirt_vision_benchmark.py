@@ -71,7 +71,7 @@ def fit_ppca_subspace(real: torch.Tensor, k: int) -> Dict[str, torch.Tensor]:
     """Top-k PCA + isotropic PPCA orthogonal residual (strictly non-singular even when N < D, e.g., 100 < 512)."""
     real = real.detach().float()
     n, dim = real.shape
-    k = min(int(k), max(1, min(n - 1, dim - 1)))
+    k = min(int(k), max(1, n // 4) if n >= 8 else max(1, n - 1), dim - 1)
     mean = real.mean(0)
     centered = real - mean
     cov = centered.t() @ centered / max(1, n - 1)
@@ -339,10 +339,14 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
 
     bank = None
     bank_stats = {}
+    cur_neg_classes = int(args.neg_classes)
     history = []
     t0 = time.time()
 
     for epoch in range(args.epochs):
+        freeze_backbone = epoch < args.warmup_freeze_epochs
+        for p in model.backbone.parameters():
+            p.requires_grad = not freeze_backbone
         model.train()
         active_virtual = arm in {"memvir", "feature_transfer", "geovirt_euc_grad", "geovirt_detached", "geovirt"} \
             and epoch >= args.start_epoch
@@ -352,7 +356,7 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
                 band=(0.05, 0.95), seed=seed * 1000 + epoch,
             )
 
-        real_cos_acc, syn_cos_acc, neg_ratio_acc, n_steps = 0.0, 0.0, 0.0, 0
+        real_cos_acc, syn_cos_acc, neg_ratio_acc, k_act_acc, n_steps = 0.0, 0.0, 0.0, 0.0, 0
         g_epoch = torch.Generator(device=device).manual_seed(seed * 10007 + epoch)
 
         for imgs, labels in train_loader:
@@ -366,18 +370,26 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
             if active_virtual and bank is not None and len(bank) >= args.pos_classes:
                 perm = torch.randperm(len(bank), device=device, generator=g_epoch)
                 chosen = perm[: args.pos_classes]
-                neg = perm[args.pos_classes : args.pos_classes + args.neg_classes]
+                n_neg_use = min(cur_neg_classes, max(0, len(bank) - args.pos_classes))
+                neg = perm[args.pos_classes : args.pos_classes + n_neg_use]
                 active_v = torch.cat([bank[chosen], bank[neg]], dim=0)  # (K_active, D)
                 weights_all = torch.cat([W, active_v.t().to(W.dtype)], dim=1)
                 real_logits = am_softmax_logits(x_f, weights_all, labels, args.margin, args.scale)
                 loss_real = F.cross_entropy(real_logits, labels)
 
-                # Monitor real-sample neg/pos sum weight ratio for K_active calibration
+                # Monitor real-sample neg/pos sum weight ratio & optionally auto-calibrate K_active into [0.15x, 0.30x]
                 with torch.no_grad():
                     pos_c = (x_f * F.normalize(W.t(), dim=1)[labels]).sum(1)
                     v_cos = x_f @ active_v.t()
                     neg_ratio = torch.exp((args.scale * (v_cos - (pos_c - args.margin)[:, None])).clamp(-40, 40)).sum(1)
-                    neg_ratio_acc += float(neg_ratio.median().item())
+                    med_neg = float(neg_ratio.median().item())
+                    neg_ratio_acc += med_neg
+                    k_act_acc += float(len(active_v))
+                    if args.auto_k_active and med_neg > 0.0:
+                        w_single = med_neg / max(1, len(active_v))
+                        desired = int(round(args.target_neg_pos / max(w_single, 1e-12))) - args.pos_classes
+                        max_allowed = min(args.max_neg_classes, max(0, len(bank) - args.pos_classes))
+                        cur_neg_classes = max(64, min(max_allowed, desired))
 
                 if arm == "memvir":
                     loss = loss_real
@@ -443,6 +455,7 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
                 "train_real_intra_cos": real_cos_acc / max(1, n_steps),
                 "train_syn_intra_cos": syn_cos_acc / max(1, n_steps),
                 "train_neg_pos_sum_median": neg_ratio_acc / max(1, n_steps),
+                "train_k_active_mean": k_act_acc / max(1, n_steps),
                 **({k: v for k, v in bank_stats.items()} if bank_stats else {}),
             }
             history.append(row)
@@ -450,7 +463,7 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
                 f"[{args.dataset} | {arm:16s} | s={seed} | ep={epoch+1:02d}] "
                 f"R@1={ev['R@1']:.2f} R@2={ev['R@2']:.2f} R@4={ev['R@4']:.2f} "
                 f"intra(r/s)={row['train_real_intra_cos']:.3f}/{row['train_syn_intra_cos']:.3f} "
-                f"neg/pos={row['train_neg_pos_sum_median']:.3f}",
+                f"k_act={row['train_k_active_mean']:.0f} neg/pos={row['train_neg_pos_sum_median']:.3f}",
                 flush=True,
             )
 
@@ -484,6 +497,12 @@ def main():
     parser.add_argument("--bank-size", type=int, default=4096)
     parser.add_argument("--pos-classes", type=int, default=32)
     parser.add_argument("--neg-classes", type=int, default=512)
+    parser.add_argument("--auto-k-active", action="store_true",
+                        help="Dynamically adjust active negative virtual classes so neg/pos stays near --target-neg-pos")
+    parser.add_argument("--target-neg-pos", type=float, default=0.22)
+    parser.add_argument("--max-neg-classes", type=int, default=8192)
+    parser.add_argument("--warmup-freeze-epochs", type=int, default=0,
+                        help="Freeze pretrained backbone for N initial epochs while head and W align")
     parser.add_argument("--samples-per-class", type=int, default=2)
     parser.add_argument("--syn-weight", type=float, default=0.1)
     parser.add_argument("--margin", type=float, default=0.2)
