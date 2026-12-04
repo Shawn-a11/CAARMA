@@ -1,9 +1,15 @@
 # Vox1-300 surgical 4-arm test — Arm B0: Pure MFA-Conformer (no synthetic, no critic).
+# Single A40 with batch_size=200 preserves exact global batch 200 (matching 4x50 in 3.11) at 0.5 SU/hr.
 # Warmup scaled proportionally for ~37k utterances (300/1211 speakers -> ~185 steps/ep at batch 200 -> ~500 warmup steps,
 # exact value confirmed/overridden from 1-epoch timing smoke). Produces checkpoints/before_ep16.ckpt for B2/B3/B4 branching.
 base: ../base/caarma_3p11.yaml
 name: vox1_300_b0
+data:
+  batch_size: 200
+  num_workers: 8
 generator: {name: none}
 critic: {name: none}
 optim:
   warmup_steps: 500
+compute:
+  devices: 1
