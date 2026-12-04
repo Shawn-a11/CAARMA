@@ -34,14 +34,11 @@ source "$ENV_DIR/bin/activate"
 
 DEV_ROOT=/work/hdd/bcey/mbaali/speaker_ver_explainability/vox_data/VoxCeleb1/vox1_dev_wav/wav
 EVAL_ROOT=/work/hdd/bcey/mbaali/speaker_ver_explainability/vox_data/VoxCeleb1/vox1_test_wav/wav
-TRIAL_PATH="$DATA_DIR/veri_test2.txt"
+TRIAL_PATH="${CAARMA_TRIAL_PATH:-$DATA_DIR/veri_test.txt}"
 MANIFEST_CSV="$DATA_DIR/vox1_300_manifest.csv"
 
-echo "== 1. Ensure official cleaned Vox1-O trial list (veri_test2.txt)"
-if [ ! -s "$TRIAL_PATH" ]; then
-  curl -fsSL -m 30 -o "$TRIAL_PATH" "https://www.robots.ox.ac.uk/~vgg/data/voxceleb/meta/veri_test2.txt" \
-    || { echo "FAILED_TO_FETCH_VERI_TEST2"; exit 3; }
-fi
+echo "== 1. Verify pre-staged Vox1-O trial list (no external download inside GPU allocation)"
+test -s "$TRIAL_PATH" || { echo "MISSING_PRESTAGED_TRIAL_LIST $TRIAL_PATH"; exit 3; }
 wc -l "$TRIAL_PATH"
 
 echo "== 2. Build deterministic 300-speaker manifest (zero overlap with veri_test2.txt) + scaled warmup"
