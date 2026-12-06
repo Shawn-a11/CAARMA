@@ -284,6 +284,13 @@ def evaluate_retrieval(model: nn.Module, loader: DataLoader, device: torch.devic
     sums.index_add_(0, inv, X)
     means = F.normalize(sums, dim=1)
     metrics["test_intra_cos"] = float((X * means[inv]).sum(1).mean().item())
+    # Unseen test effective rank (open-set collapse diagnostic)
+    Xc = X - X.mean(dim=0, keepdim=True)
+    svals = torch.linalg.svdvals(Xc)
+    eig = (svals * svals).clamp(min=0.0)
+    eig = eig[eig > 1e-12]
+    p = eig / eig.sum()
+    metrics["test_erank"] = float(torch.exp(-(p * torch.log(p)).sum()).item())
     if compute_nmi:
         try:
             from sklearn.cluster import KMeans
@@ -348,8 +355,17 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
         for p in model.backbone.parameters():
             p.requires_grad = not freeze_backbone
         model.train()
-        active_virtual = arm in {"memvir", "feature_transfer", "geovirt_euc_grad", "geovirt_detached", "geovirt"} \
-            and epoch >= args.start_epoch
+        active_virtual = arm in {
+            "memvir",
+            "feature_transfer",
+            "geovirt_euc_grad",
+            "geovirt_detached",
+            "geovirt",
+            "decoupled_euc_grad",
+            "decoupled_geovirt_detached",
+            "decoupled_geovirt",
+        } and epoch >= args.start_epoch
+        decoupled = arm.startswith("decoupled_")
         if active_virtual and (bank is None or (epoch - args.start_epoch) % args.refresh_every == 0):
             bank, bank_stats = draw_goldilocks_bank(
                 W.detach().t(), k=args.subspace_dim, bank_size=args.bank_size,
@@ -374,7 +390,11 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
                 neg = perm[args.pos_classes : args.pos_classes + n_neg_use]
                 active_v = torch.cat([bank[chosen], bank[neg]], dim=0)  # (K_active, D)
                 weights_all = torch.cat([W, active_v.t().to(W.dtype)], dim=1)
-                real_logits = am_softmax_logits(x_f, weights_all, labels, args.margin, args.scale)
+                if decoupled:
+                    # Decoupled: real samples see ONLY real-class denominator (eliminating MemVir over-compression)
+                    real_logits = am_softmax_logits(x_f, W, labels, args.margin, args.scale)
+                else:
+                    real_logits = am_softmax_logits(x_f, weights_all, labels, args.margin, args.scale)
                 loss_real = F.cross_entropy(real_logits, labels)
 
                 # Monitor real-sample neg/pos sum weight ratio & optionally auto-calibrate K_active into [0.15x, 0.30x]
@@ -401,11 +421,11 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
                         src_y = labels[src_pick]
                         src_x = x_f[src_pick]
                         src_mu = F.normalize(ema_means[src_y].detach(), dim=1)
-                        if arm in {"feature_transfer", "geovirt_detached"}:
+                        if arm in {"feature_transfer", "geovirt_detached", "decoupled_geovirt_detached"}:
                             src_x = src_x.detach()
                         syn_labels = torch.arange(len(chosen), device=device).repeat_interleave(args.samples_per_class)
                         dst_w = bank[chosen][syn_labels]
-                        if arm in {"feature_transfer", "geovirt_euc_grad"}:
+                        if arm in {"feature_transfer", "geovirt_euc_grad", "decoupled_euc_grad"}:
                             syn_x = F.normalize(dst_w + (src_x - src_mu), dim=1)
                         else:
                             v = log_map(src_mu, src_x)
@@ -460,8 +480,8 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
             }
             history.append(row)
             print(
-                f"[{args.dataset} | {arm:16s} | s={seed} | ep={epoch+1:02d}] "
-                f"R@1={ev['R@1']:.2f} R@2={ev['R@2']:.2f} R@4={ev['R@4']:.2f} "
+                f"[{args.dataset} | {arm:24s} | s={seed} | ep={epoch+1:02d}] "
+                f"R@1={ev['R@1']:.2f} R@2={ev['R@2']:.2f} erank={ev['test_erank']:.1f} "
                 f"intra(r/s)={row['train_real_intra_cos']:.3f}/{row['train_syn_intra_cos']:.3f} "
                 f"k_act={row['train_k_active_mean']:.0f} neg/pos={row['train_neg_pos_sum_median']:.3f}",
                 flush=True,
