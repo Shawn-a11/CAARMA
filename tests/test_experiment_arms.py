@@ -54,8 +54,8 @@ ARMS = {
     "geovirt_euclidean": ("geovirt_subspace_gaussian", {G + "transport_mode"}),
     "geovirt_partial_fc_10k": ("geovirt_subspace_gaussian", {G + "bank_size", G + "neg_classes_per_batch",
                                                              G + "mutual_crowding"}),
-    # F. Vox1-300 surgical 4-arm fast validation (mild virtual ratio K_active=800, scaled warmup)
-    "vox1_300_b0": ("no_synthetic", {"optim.warmup_steps"}),
+    # F. Vox1-300 surgical 4-arm fast validation (mild virtual ratio K_active=800, scaled warmup, 1xA40 batch 200)
+    "vox1_300_b0": ("no_synthetic", {"optim.warmup_steps", "data.batch_size", "compute.devices"}),
     "vox1_300_b2_center_loss": ("vox1_300_b0", {"structure"}),
     "vox1_300_b3_geovirt_mild": ("vox1_300_b0", {"generator", "synthetic.weight", "synthetic.shared_softmax",
                                                  "synthetic.shared_start_epoch"}),
