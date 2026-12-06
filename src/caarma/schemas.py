@@ -212,6 +212,8 @@ class IdentityDiffusionParamsSchema(_StrictModel):
     identity_batch: StrictIntVal = 512
     subspace_dim: StrictIntVal = 0
     subspace_residual: Literal["isotropic", "anisotropic"] = "isotropic"
+    active_var_cutoff: StrictFloatVal = 1.0
+    spectrum_alpha: StrictFloatVal = 1.0
     residual_base: Literal["classifier_weight", "ema_mean"] = "classifier_weight"
     ema_momentum: StrictFloatVal = 0.9
     use_identity_offset: StrictBoolVal = True
@@ -237,6 +239,12 @@ class IdentityDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "subspace_dim must be >= 0")
         if self.subspace_dim > 0 and self.identity == "coordinate":
             raise ValueError(where + "subspace_dim > 0 cannot be combined with identity: coordinate")
+        if not 0.0 < self.active_var_cutoff <= 1.0:
+            raise ValueError(where + "active_var_cutoff must lie in (0, 1]")
+        if not 0.0 < self.spectrum_alpha <= 2.0:
+            raise ValueError(where + "spectrum_alpha must lie in (0, 2]")
+        if (self.active_var_cutoff < 1.0 or self.spectrum_alpha != 1.0) and self.subspace_dim <= 0:
+            raise ValueError(where + "active_var_cutoff < 1.0 or spectrum_alpha != 1.0 requires subspace_dim > 0")
         if self.neg_classes_per_batch < 0:
             raise ValueError(where + "neg_classes_per_batch must be >= 0")
         if self.denoise_recordings and self.recordings == "diffusion":

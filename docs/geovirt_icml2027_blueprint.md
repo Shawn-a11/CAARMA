@@ -65,8 +65,9 @@ Instead of fitting an under-determined 192-D denoiser on $N \le 1{,}211$ speaker
 2. Standardize top-$k$ coordinates $z_k = ((u - \bar u) V_k) \oslash \sigma_k \in \mathbb{R}^k$ and model $p(z_k)$ by either:
    - **Subspace-Diffusion:** lightweight MLP denoiser in $\mathbb{R}^k$ with **stop-gradient** (`joint: false`) to prevent REPA-E collapse, or
    - **Subspace-Gaussian (PPCA):** $z_k \sim \mathcal{N}(0, I_k)$.
-3. Reconstruct on $\mathbb{S}^{d-1}$ with **PPCA isotropic orthogonal residual matching** ($\sigma_\perp = \sqrt{\frac{1}{d-k}\sum_{j=k+1}^d \lambda_j}$, non-degenerate even when $N < d$; anisotropic orthogonal covariance also supported as an ablation):
-   $$w_{\tilde c} = \operatorname{unit}\!\Big(\bar u + (z_k \odot \sigma_k)V_k^\top + \sigma_\perp (I - V_k V_k^\top)\epsilon\Big), \quad \epsilon \sim \mathcal{N}(0, I_d).$$
+3. Reconstruct on $\mathbb{S}^{d-1}$ with **PPCA isotropic orthogonal residual matching** ($\sigma_\perp = \sqrt{\frac{1}{d-k}\sum_{j=k+1}^d \lambda_j}$, non-degenerate even when $N < d$; `anisotropic` orthogonal covariance and **Spectrum-Tempered Active-Subspace sampling** parameterized by `active_var_cutoff` and `spectrum_alpha` are also supported):
+   $$w_{\tilde c} = \operatorname{unit}\!\Big(\bar u + \sum_{j=1}^{r_{\text{act}}} \tilde\lambda_j^{1/2} z_j v_j\Big), \quad r_{\text{act}} = \max\!\big(k,\, \min(d_{\text{cutoff}}, d, N-1)\big), \quad \tilde\lambda_j = \lambda_j^\alpha \frac{\sum_{i=1}^{r_{\text{act}}}\lambda_i}{\sum_{i=1}^{r_{\text{act}}}\lambda_i^\alpha}.$$
+   Setting `active_var_cutoff: 1.0, spectrum_alpha: 1.0` (defaults) recovers exact PPCA/anisotropic covariance; setting `active_var_cutoff: 0.99, spectrum_alpha: 0.7` restricts sampling strictly to the empirically observed active manifold (zero variance in null coordinates $j > r_{\text{act}}$) while mildly whitening top eigenvalues to resist open-set $d^*$ collapse.
 4. Apply the **Goldilocks Annulus + Mutual Repulsion Gate** using chunked GPU similarity checks (`chunked_max_cos`): accept $w_{\tilde c}$ iff $\max_{c \in \mathcal{C}_{\text{real}}}\langle w_{\tilde c}, w_c\rangle \in [\tau_{\min}, \tau_{\max}]$ and $\max_{c' \in \mathcal{W}_{\text{syn}}}\langle w_{\tilde c}, w_{c'}\rangle \le \tau_{\max}$.
 
 **Pre-registered scientific stance:** Stage 1 offline evaluation (`tools/geovirt_subspace_offline_check.py`) compares Subspace-Diffusion vs. Subspace-Gaussian head-to-head on held-out speakers. If Diffusion wins by $\ge 5\%$ MMD² with comparable acceptance, headline Subspace-Diffusion; if Subspace-Gaussian ties or wins, headline the honest scientific finding (*Simple PPCA Subspace Geometry Matches or Beats Diffusion in Low-$N$ High-$D$ Regimes*).
@@ -130,6 +131,52 @@ Full JSON artifact: `results_psc/geovirt_stage1_20261201_24839542/out/stage1/geo
 
 ---
 
+## 2.6 Conic Extrapolation Angle, Wendel Transition, 2-D PaCMAP Collapse & Nuisance Subspace Alignment (CPU Audits)
+
+Addressing Balestriero, Pesenti & LeCun (arXiv:2110.09485v2, Section 4 Open Problems) on hyperspherical open-set geometry via `tools/geovirt_conic_diagnostics.py` (executed on saved VoxCeleb1 3.11 features: `71,279` utterances, `1,211` speakers, `192-D`, and saved 2-D PaCMAP projections):
+
+### 1. Hyperspherical Conic Extrapolation Angle ($\phi_{\text{ext}}$ and Local $k$-NN $\phi_{\text{ext}}^{(k)}$)
+
+On $\mathbb{S}^{d-1}$, a raw Euclidean convex-hull LP (`in_convex_hull_lp`, $\sum \alpha_i = 1, \alpha_i \ge 0$) is mathematically degenerate because the unit sphere is strictly convex—no unit vector lies in the Euclidean convex hull of distinct unit vectors, labeling even SLERP midpoints as $100\%$ pseudo-extrapolation. Replacing it with the **spherical conic extrapolation angle** onto the positive cone $\operatorname{Cone}(W) = \{W^\top \alpha : \alpha \ge 0\}$ via exact Lawson–Hanson NNLS ($p^* = W^\top \alpha^* = \arg\min_{\alpha \ge 0} \|W^\top \alpha - q\|_2$):
+$$\phi_{\text{ext}}(q;\, W) \triangleq \min_{p \in \operatorname{Cone}(W)\setminus\{0\}} \arccos\!\left\langle q,\, \frac{p}{\|p\|}\right\rangle = \arcsin\!\big(\|q - p^*\|_2\big) \quad (p^* \neq 0, \text{ else } 90^\circ),$$
+and its **$k$-NN local cone counterpart** $\phi_{\text{ext}}^{(k)}(q;\, W) \triangleq \phi_{\text{ext}}(q;\, W_{\text{NN}_k(q)})$ ($k=32 \ll d$), cleanly separates interpolation from open-set extrapolation across BOTH empirical means $\mu_y$ and classifier weights $W$:
+
+| Query Group | $\mu_y$: $N=100$ (Glob / $k=32$) | $\mu_y$: $N=300$ (Glob / $k=32$) | $\mu_y$: $N=1011$ (Glob / $k=32$) | $W$: $N=300$ (Glob / $k=32$) | $W$: $N=1011$ (Glob / $k=32$) |
+|---|---|---|---|---|---|
+| **SLERP / CAARMA Midpoints** | `0.00° / 0.00°` | `0.00° / 0.00°` | `0.00° / 0.00°` | `0.00° / 0.00°` | `0.00° / 0.00°` |
+| **Held-out Real Speakers (200)** | `46.62° / 49.38°` | `31.66° / 41.06°` | **`14.50° / 35.52°`** | `10.47° / 43.46°` | **`0.00° / 37.15°`** |
+| **PPCA ($k=32$, iso, $\alpha=1.0$)** | `40.32° / 41.50°` | **`33.82° / 43.20°`** | `26.94° / 42.72°` | `20.27° / 43.62°` | `0.00° / 44.17°` |
+| **Full Aniso Gaussian** | `34.82° / 36.08°` | `28.25° / 38.23°` | `12.44° / 36.57°` | `6.34° / 37.04°` | `0.00° / 35.12°` |
+| **Active Tempered (`0.99`, $\alpha=0.7$)** | `37.71° / 39.62°` | **`29.20° / 39.73°`** | **`14.90° / 37.96°`** | `5.73° / 38.54°` | **`0.00° / 36.80°`** |
+| **Uniform Random $\mathbb{S}^{191}$** | `65.05° / 65.86°` | `55.34° / 61.32°` | `41.93° / 56.80°` | `26.63° / 55.03°` | `0.00° / 50.96°` |
+
+**Three theoretical & algorithmic consequences established by this table:**
+1. **Precision Wendel Phase-Transition Clarification:** Wendel's theorem places the $N = 2d$ full-cone phase transition at distributions that are **centrally symmetric around the origin**. In Vox1 3.11 ($d=192$), empirical speaker means $\mu_y$ (`erank=94.0, d95=96, d99=122`) retain $\phi_{\text{ext}} = 14.50^\circ$ even at $N=1,011 \gg 2\times 122 = 244$ due to three reinforcing factors: (i) the lower active rank $d_{99}=122$, (ii) a strong **non-zero mean cone offset** ($\|\bar\mu\|_2 = 0.1362 \gg 0.029$ expected for 1,211 isotropic unit vectors, violating central symmetry), and (iii) steep spectral anisotropy + weak residual tails. By contrast, classifier weights $W$ are nearly centrally symmetric ($\|\bar w\|_2 = 0.0219$, `erank=117.1, d99=135`), so at $N=1,011 > 2\times 135$, **global $\phi_{\text{ext}}$ in $W$-space collapses strictly to `0.00°`** across every query group—directly motivating our **paired $(\phi_{\text{ext}}, \phi_{\text{ext}}^{(k)})$ metric** ($k=32$), which stays scale-invariant (`37.15°` real vs `0.00°` SLERP at $N=1,011$) all the way to $M=10^6$.
+2. **Null-Space Leakage vs. Low-$N$ Truncation Tradeoff:** At $N=1,011$, `PPCA (k=32, iso)` overshoots held-out real $\phi_{\text{ext}}$ (`26.94°` vs `14.50°` in $\mu_y$, `44.17°` vs `37.15°` local in $W$) because isotropic orthogonal variance leaks $\sim 57\text{–}70/160$ of residual energy into dead/null dimensions (`> d99`). **Active-Spectrum Tempering** (`active_var_cutoff: 0.99`, `spectrum_alpha: 0.7`, strictly zero variance outside `r_act`) eliminates null-space leakage, matching held-out real speakers to **`0.40°` globally in $\mu_y$ (`14.90°` vs `14.50°`) and `0.35°` locally in $W$ (`36.80°` vs `37.15°`)**. Conversely, when $N=100 < d_{99}$, `r_act=81` misses unobserved real active dimensions (yielding `37.71°` vs real `46.62°`), while at **Vox1-300 ($N=300$)** both **`PPCA (k=32, iso)`** (`33.82° / 43.20°`) and **`Active Tempered (0.99, 0.7)`** (`29.20° / 39.73°`) bracket held-out real speakers (`31.66° / 41.06°`) closely.
+
+### 2. JLL Infeasibility & Real-Data Figure 5 Replication on 2-D PaCMAP
+
+By the Johnson–Lindenstrauss lemma, preserving pairwise distances within $1\pm\varepsilon$ ($\varepsilon=0.2$) for $N=1,211$ speakers requires $d_{\text{JLL}} \ge \frac{24\ln 1211}{3(0.2)^2 - 2(0.2)^3} \approx \mathbf{1{,}639} \gg 192$—rendering Euclidean-faithful 2-D projection impossible. On all three saved Vox1 2-D PaCMAP embeddings (`results_psc/param_map_20261105/`), replicating Balestriero et al. Figure 5 confirms total inversion of global extrapolation:
+- `param_map_points_centres_b1024.npz` (18 hull vertices): **`100.0%` (40/40)** unseen Vox1-O speakers fall strictly **inside** the 2-D training convex hull (vs. `96.4%`, `482/500` of midpoints);
+- `param_map_points_centres_b64.npz` (11 hull vertices): **`100.0%` (40/40)** Vox1-O inside (`93.6%` midpoints);
+- `param_map_points_utterances_b1024.npz` (17 hull vertices): **`100.0%` (40/40)** Vox1-O inside (`98.2%` midpoints).
+
+Whereas in 192-D spherical space SLERP midpoints have $\phi_{\text{ext}}^{(32)} \equiv 0^\circ$ and unseen Vox1-O / held-out speakers lie at $\phi_{\text{ext}}^{(32)} \approx 35^\circ\text{–}37^\circ$ ($0\%$ overlap), 2-D PaCMAP folds $100\%$ of unseen test speakers inside the training convex hull.
+
+### 3. Intra-Class Nuisance Subspace Alignment ($\mathcal{A}_{\text{nuis}}$) & Disciplined Division of Claims
+
+Parallel-transporting all `71,279` Vox1 utterance tangent vectors $v_i^{(c)} = \operatorname{Log}_{\mu_c}(x_i)$ to $T_{\bar\mu}\mathbb{S}^{191}$ (orthogonality error $9.02\times 10^{-17}$, norm error $2.22\times 10^{-16}$; pooled tangent `erank=123.26, d95=115, d99=137`), we measure pairwise cross-speaker Grassmann alignment $\mathcal{A}_{\text{nuis}}(r) = \mathbb{E}_{c_1\neq c_2}[\frac{1}{r}\|V_{c_1}^\top V_{c_2}\|_F^2]$ over 200 speakers ($\ge 55$ utts/speaker) against same-speaker video-disjoint split-halves (176 speakers):
+- $r=1$: `0.0111` vs random `0.0052` (**`2.12×`**), within-speaker split ceiling `0.0783`;
+- $r=5$: `0.0529` vs random `0.0262` (**`2.02×`**), ceiling `0.1235`;
+- $r=20$: `0.1940` vs random `0.1047` (**`1.85×`**, reaching **`79.3%`** of the within-speaker cross-video ceiling `0.2445`);
+- Global shared top-`32 / 64 / 96 / 128` nuisance PCs capture **`39.6%` (`2.37×`) / `68.0%` (`2.03×`) / `87.7%` (`1.74×`) / `97.9%` (`1.46×`)** of individual speaker tangent variance.
+
+**Strict Paper Claim Boundary:**
+- $\mathcal{A}_{\text{nuis}} \approx 2\times$ random establishes the **physical validity of cross-speaker tangent borrowing** on VoxCeleb (cross-video channel/microphone/noise shifts live largely in a shared nuisance subspace).
+- The unique advantage of **Riemannian parallel transport over Euclidean residual shift** rests **strictly on Proposition 1** (exact geodesic norm/curvature isometry eliminating $0.727 \to 0.806$ variance collapse and lowering utterance $\text{MMD}^2$ by **27×**)—NOT on differential subspace alignment (`Cross-Spk PT 0.0529` vs. `Cross-Spk Euc 0.0527`).
+
+---
+
 ## 3. Exact Mapping to Codebase (`feat/open-readings`)
 
 All GeoVirt components and controls are registered cleanly with **zero changes to `caarma/train.py` or `caarma/components/losses.py`**, preserving 100% of existing baseline hashes and `caarma_3p11` golden-trace parity:
@@ -137,13 +184,14 @@ All GeoVirt components and controls are registered cleanly with **zero changes t
 | Paper Component / Ablation | Code Location | Config Arm (`configs/experiments/`) |
 |---|---|---|
 | Safe zero-tangent `log_map` / `exp_map` | `criterion/reparam_speaker_generator.py` | Shared across all residual/distribution arms |
-| Subspace PCA fit/encode/decode + chunked crowding | `caarma/components/identity_diffusion.py` | `subspace_dim: 32`, `subspace_residual: isotropic` |
-| Online EMA empirical mean $\mu_y$ + pure tangent | `caarma/components/identity_diffusion.py` | `geovirt_ema_mean.yaml`, `geovirt_pure_tangent.yaml` |
-| GeoVirt (Subspace-Gaussian / Subspace-Diffusion) | `caarma/components/identity_diffusion.py` | `geovirt_subspace_gaussian.yaml`, `geovirt_subspace_diffusion.yaml` |
-| GeoVirt detached gradient ablation | `caarma/components/identity_diffusion.py` | `geovirt_detached.yaml` |
-| Module C Partial Virtual FC ($C_{\text{pos}} + C_{\text{neg}}$) | `caarma/components/identity_diffusion.py` | `geovirt_partial_fc_10k.yaml` |
-| Spherical Center Loss control (Term 1 isolation) | `caarma/components/structure.py` (`center_loss`) | `center_loss_control.yaml` |
+| Subspace PCA fit/encode/decode + active-spectrum tempering + chunked crowding | `src/caarma/components/identity_diffusion.py` | `subspace_dim: 32`, `subspace_residual`, `active_var_cutoff`, `spectrum_alpha` |
+| Online EMA empirical mean $\mu_y$ + pure tangent | `src/caarma/components/identity_diffusion.py` | `geovirt_ema_mean.yaml`, `geovirt_pure_tangent.yaml` |
+| GeoVirt (Subspace-Gaussian / Subspace-Diffusion) | `src/caarma/components/identity_diffusion.py` | `geovirt_subspace_gaussian.yaml`, `geovirt_subspace_diffusion.yaml` |
+| GeoVirt detached & Euclidean controls | `src/caarma/components/identity_diffusion.py` | `geovirt_detached.yaml`, `geovirt_euclidean.yaml` |
+| Module C Partial Virtual FC ($C_{\text{pos}} + C_{\text{neg}}$) | `src/caarma/components/identity_diffusion.py` | `geovirt_partial_fc_10k.yaml` |
+| Spherical Center Loss control (Term 1 isolation) | `src/caarma/components/structure.py` (`center_loss`) | `center_loss_control.yaml` |
 | Stage 1 offline Subspace + Law 1 + 1M packing check | `tools/geovirt_subspace_offline_check.py` | Standalone CLI (Kaggle T4 / Delta GPU) |
+| Conic $\phi_{\text{ext}}$ / 2-D PaCMAP Fig. 5 / $\mathcal{A}_{\text{nuis}}$ audit | `tools/geovirt_conic_diagnostics.py` | Pure-NumPy local/CPU audit on saved embeddings |
 | Unit tests (all GeoVirt invariants) | `tests/test_geovirt.py` (wired into `scripts/delta/golden_trace.sh`) | Verified on Delta GPU check |
 
 ---

@@ -405,6 +405,103 @@ class ModernPackagingTest(unittest.TestCase):
         self.assertIn("optim.step_size_epochs: 4 -> <unset>", res_diff.output)
         self.assertIn('critic.params.schedule: "source_state_machine" -> "paired"', res_diff.output)
 
+    def test_identity_diffusion_spectrum_defaults_preserve_run_hash(self) -> None:
+        for rel_path in (
+            "configs/experiments/geovirt_subspace_gaussian.yaml",
+            "configs/experiments/geovirt_partial_fc_10k.yaml",
+        ):
+            expected = PRE_REFACTOR_HASHES[rel_path]
+            base_cfg = load_config(ROOT / rel_path, validate_components=True)
+            self.assertEqual(run_hash(base_cfg), expected)
+            explicit_default_cfg = load_config(
+                ROOT / rel_path,
+                validate_components=True,
+                overrides=[
+                    "generator.params.spectrum_alpha=1.0",
+                    "generator.params.active_var_cutoff=1.0",
+                    "generator.params.subspace_residual=isotropic",
+                ],
+            )
+            self.assertEqual(run_hash(explicit_default_cfg), expected)
+
+        tempered_cfg = load_config(
+            ROOT / "configs/experiments/geovirt_subspace_gaussian.yaml",
+            validate_components=True,
+            overrides=[
+                "generator.params.active_var_cutoff=0.99",
+                "generator.params.spectrum_alpha=0.7",
+                "generator.params.subspace_residual=anisotropic",
+            ],
+        )
+        self.assertNotEqual(
+            run_hash(tempered_cfg),
+            PRE_REFACTOR_HASHES["configs/experiments/geovirt_subspace_gaussian.yaml"],
+        )
+
+        for bad_override, pattern in (
+            ("generator: {name: identity_diffusion, params: {subspace_dim: 8, spectrum_alpha: 0.0}}", "spectrum_alpha"),
+            (
+                "generator: {name: identity_diffusion, params: {subspace_dim: 8, active_var_cutoff: 1.2}}",
+                "active_var_cutoff",
+            ),
+            (
+                "generator: {name: identity_diffusion, params: {subspace_dim: 0, active_var_cutoff: 0.99}}",
+                "subspace_dim > 0",
+            ),
+        ):
+            bad_path = self.write("bad_spec.yaml", f"base: base.yaml\nname: bad_spec\n{bad_override}\n")
+            with self.assertRaisesRegex(ConfigError, pattern):
+                load_config(bad_path, validate_components=True)
+
+    def test_conic_diagnostics_math_invariants(self) -> None:
+        import numpy as np
+        from tools.geovirt_conic_diagnostics import (
+            conic_angles_deg,
+            convex_hull_2d,
+            in_hull_2d,
+            log_map_sphere,
+            parallel_transport_sphere,
+            sample_active_tempered,
+            unit_rows,
+        )
+
+        rng = np.random.default_rng(7)
+        train_W = unit_rows(rng.standard_normal((24, 32)))
+        slerp = unit_rows(train_W[:10] + train_W[10:20])
+        self.assertLess(float(np.max(conic_angles_deg(train_W, slerp))), 1e-4)
+        self.assertLess(float(np.max(conic_angles_deg(train_W, slerp, k_nn=8))), 1e-4)
+
+        # Strictly orthogonal direction lies at 90 degrees when train_W lives in first 16 coords
+        sub_W = np.zeros((20, 32), dtype=np.float64)
+        sub_W[:, :16] = unit_rows(rng.standard_normal((20, 16)))
+        orth_q = np.zeros((3, 32), dtype=np.float64)
+        orth_q[:, 16] = 1.0
+        self.assertTrue(np.allclose(conic_angles_deg(sub_W, orth_q), 90.0, atol=1e-6))
+
+        # Rank-10 dataset in 32-D: active-tempered sampling puts zero variance into 22 null coordinates
+        rank10 = np.zeros((40, 32), dtype=np.float64)
+        rank10[:, :10] = rng.standard_normal((40, 10))
+        rank10 = unit_rows(rank10)
+        drawn, r_act = sample_active_tempered(rank10, 32, active_var_cutoff=0.99, spectrum_alpha=0.7, rng=rng)
+        self.assertLessEqual(r_act, 10)
+        self.assertTrue(np.allclose(np.linalg.norm(drawn, axis=1), 1.0, atol=1e-10))
+        self.assertLess(float(np.max(np.abs(drawn[:, 10:]))), 1e-12)
+
+        # 2-D convex hull check
+        square = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        hull = convex_hull_2d(square)
+        self.assertEqual(len(hull), 4)
+        self.assertEqual(in_hull_2d(hull, np.array([[0.5, 0.5], [1.5, 0.5]])).tolist(), [True, False])
+
+        # Parallel transport preserves norm and target tangency
+        src = unit_rows(rng.standard_normal((1, 32)))[0]
+        dst = unit_rows(rng.standard_normal((1, 32)))[0]
+        pts = unit_rows(src[None, :] + 0.2 * rng.standard_normal((8, 32)))
+        vt = log_map_sphere(src, pts)
+        vp = parallel_transport_sphere(vt, src, dst)
+        self.assertLess(float(np.max(np.abs(vp @ dst))), 1e-12)
+        self.assertTrue(np.allclose(np.linalg.norm(vp, axis=1), np.linalg.norm(vt, axis=1), atol=1e-12))
+
 
 if __name__ == "__main__":
     unittest.main()

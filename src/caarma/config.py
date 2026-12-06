@@ -354,6 +354,15 @@ def _validate_all_components(config: ExperimentConfig) -> None:
 
 
 # ----------------------------------------------------------------------------------- identity & schema
+_OMIT_DEFAULT_COMPONENT_PARAMS: dict[str, dict[str, Any]] = {
+    "identity_diffusion": {
+        "spectrum_alpha": 1.0,
+        "active_var_cutoff": 1.0,
+        "subspace_residual": "isotropic",
+    }
+}
+
+
 def to_dict(config: ExperimentConfig, scientific_only: bool = False) -> Dict[str, Any]:
     """Serialize an ``ExperimentConfig`` to plain Python dicts/lists.
 
@@ -372,6 +381,13 @@ def to_dict(config: ExperimentConfig, scientific_only: bool = False) -> Dict[str
                 if scientific_only and extra.get("omit_if_none") and val is None:
                     continue
                 out[name] = walk(val)
+            if scientific_only and isinstance(obj, Component) and obj.name in _OMIT_DEFAULT_COMPONENT_PARAMS:
+                defaults = _OMIT_DEFAULT_COMPONENT_PARAMS[obj.name]
+                params = out.get("params")
+                if isinstance(params, dict):
+                    out["params"] = {
+                        k: v for k, v in params.items() if k not in defaults or v != defaults[k]
+                    }
             return out
         if isinstance(obj, dict):
             return {k: walk(v) for k, v in obj.items()}

@@ -270,5 +270,35 @@ class Stage1OfflineRegressionTest(unittest.TestCase):
         torch.testing.assert_close(cand.norm(dim=1), torch.ones(8, device=DEVICE), atol=1e-5, rtol=0.0)
 
 
+class SpectrumTemperingTest(unittest.TestCase):
+    """Regression checks for active-spectrum cutoff and tempering in fit_subspace / subspace_decode."""
+
+    def test_active_spectrum_tempering_zero_null_leakage_and_default_parity(self):
+        from caarma.components.identity_diffusion import fit_subspace, subspace_decode
+
+        g = torch.Generator(device=DEVICE).manual_seed(17)
+        real_sub = torch.zeros(48, 32, device=DEVICE)
+        real_sub[:, :12] = torch.randn(48, 12, device=DEVICE, generator=g)
+        real_sub = F.normalize(real_sub, dim=1)
+
+        sub_plain = fit_subspace(real_sub, 4)
+        sub_explicit = fit_subspace(real_sub, 4, active_var_cutoff=1.0, spectrum_alpha=1.0)
+        for key in ("mean", "basis", "pc_std", "resid_iso_std", "resid_basis", "resid_std", "explained_ratio"):
+            torch.testing.assert_close(sub_plain[key], sub_explicit[key], atol=0.0, rtol=0.0)
+
+        sub_temp = fit_subspace(real_sub, 4, active_var_cutoff=0.99, spectrum_alpha=0.7)
+        r_act = int(sub_temp["active_rank"].item())
+        self.assertLessEqual(r_act, 12)
+        self.assertGreaterEqual(r_act, 4)
+        self.assertEqual(float(sub_temp["resid_std"][r_act - 4 :].abs().max().item()), 0.0)
+
+        for mode in ("isotropic", "anisotropic"):
+            z_k = torch.randn(16, 4, device=DEVICE, generator=g)
+            drawn = subspace_decode(z_k, sub_temp, g, residual_mode=mode)
+            self.assertEqual(tuple(drawn.shape), (16, 32))
+            torch.testing.assert_close(drawn.norm(dim=1), torch.ones(16, device=DEVICE), atol=1e-5, rtol=0.0)
+            self.assertLess(float(drawn[:, 12:].abs().max().item()), 1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

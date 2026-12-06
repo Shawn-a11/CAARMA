@@ -71,8 +71,14 @@ def chunked_max_cos(a: torch.Tensor, b: torch.Tensor, block: int = 8192) -> torc
 
 
 @torch.no_grad()
-def fit_subspace(real: torch.Tensor, subspace_dim: int, prev_basis: Optional[torch.Tensor] = None) -> dict:
-    """Fit a sign-canonicalized top-k PCA subspace + orthogonal residual statistics on unit class directions."""
+def fit_subspace(
+    real: torch.Tensor,
+    subspace_dim: int,
+    prev_basis: Optional[torch.Tensor] = None,
+    active_var_cutoff: float = 1.0,
+    spectrum_alpha: float = 1.0,
+) -> dict:
+    """Fit a sign-canonicalized top-k PCA subspace + active-spectrum orthogonal statistics."""
     real = real.detach().float()
     n, dim = real.shape
     k = int(subspace_dim)
@@ -95,18 +101,52 @@ def fit_subspace(real: torch.Tensor, subspace_dim: int, prev_basis: Optional[tor
     basis = basis * signs[None, :]
     pc_std = eigvals[:k].clamp(min=1e-6).sqrt()
     resid_vals = eigvals[k:]
-    resid_iso_std = resid_vals.mean().clamp(min=0.0).sqrt()
     resid_basis = eigvecs[:, k:]
-    resid_std = resid_vals.clamp(min=0.0).sqrt()
     explained = eigvals[:k].sum() / eigvals.sum().clamp(min=1e-12)
+
+    if float(active_var_cutoff) >= 1.0:
+        r_act = dim
+    else:
+        total_var = eigvals.sum().clamp(min=1e-12)
+        cum = torch.cumsum(eigvals, dim=0) / total_var
+        cutoff_t = torch.tensor(float(active_var_cutoff), device=eigvals.device, dtype=eigvals.dtype)
+        d_cut = int(torch.searchsorted(cum, cutoff_t).item()) + 1
+        r_act = max(k, min(d_cut, dim, max(1, n - 1)))
+
+    active_vals = eigvals.clone()
+    if r_act < dim:
+        active_vals[r_act:] = 0.0
+    if float(spectrum_alpha) != 1.0:
+        pos = active_vals[:r_act].clamp(min=0.0)
+        raw_trace = pos.sum()
+        temp = torch.where(pos > 0.0, pos.pow(float(spectrum_alpha)), torch.zeros_like(pos))
+        temp = temp * (raw_trace / temp.sum().clamp(min=1e-12))
+        active_vals = torch.zeros_like(eigvals)
+        active_vals[:r_act] = temp
+
+    sample_pc_std = (
+        active_vals[:k].clamp(min=1e-6).sqrt()
+        if (r_act < dim or float(spectrum_alpha) != 1.0)
+        else pc_std.clone()
+    )
+    resid_std = active_vals[k:].clamp(min=0.0).sqrt()
+    if r_act == dim and float(spectrum_alpha) == 1.0:
+        resid_iso_std = resid_vals.mean().clamp(min=0.0).sqrt()
+    elif r_act > k:
+        resid_iso_std = active_vals[k:r_act].mean().clamp(min=0.0).sqrt()
+    else:
+        resid_iso_std = eigvals.new_zeros(())
+
     return {
         "mean": mean.contiguous(),
         "basis": basis.contiguous(),
         "pc_std": pc_std.contiguous(),
+        "sample_pc_std": sample_pc_std.contiguous(),
         "resid_iso_std": resid_iso_std.reshape(()).contiguous(),
         "resid_basis": resid_basis.contiguous(),
         "resid_std": resid_std.contiguous(),
         "explained_ratio": explained.reshape(()).contiguous(),
+        "active_rank": torch.tensor(r_act, device=eigvals.device, dtype=torch.int64),
     }
 
 
@@ -124,12 +164,21 @@ def subspace_decode(z_k: torch.Tensor, sub: dict, g: torch.Generator, residual_m
     device = z_k.device
     mean = sub["mean"].to(device)
     basis = sub["basis"].to(device)
-    pc_std = sub["pc_std"].to(device)
-    principal = mean + (z_k * pc_std) @ basis.t()
+    sample_pc_std = sub.get("sample_pc_std", sub["pc_std"]).to(device)
+    principal = mean + (z_k * sample_pc_std) @ basis.t()
+    active_rank = int(sub["active_rank"].item()) if "active_rank" in sub else int(mean.shape[0])
     if residual_mode == "isotropic":
-        eps = torch.randn((len(z_k), mean.shape[0]), device=device, generator=g)
-        eps_perp = eps - (eps @ basis) @ basis.t()
-        resid = sub["resid_iso_std"].to(device) * eps_perp
+        if active_rank >= mean.shape[0]:
+            eps = torch.randn((len(z_k), mean.shape[0]), device=device, generator=g)
+            eps_perp = eps - (eps @ basis) @ basis.t()
+            resid = sub["resid_iso_std"].to(device) * eps_perp
+        else:
+            resid_basis = sub["resid_basis"].to(device)
+            n_resid = resid_basis.shape[1]
+            n_active_resid = max(0, active_rank - basis.shape[1])
+            eps_perp = torch.randn((len(z_k), n_resid), device=device, generator=g)
+            mask = (torch.arange(n_resid, device=device) < n_active_resid).to(eps_perp.dtype)
+            resid = (eps_perp * mask * sub["resid_iso_std"].to(device)) @ resid_basis.t()
     elif residual_mode == "anisotropic":
         resid_basis = sub["resid_basis"].to(device)
         resid_std = sub["resid_std"].to(device)
@@ -210,6 +259,8 @@ class IdentityDiffusionParams:
     identity_batch: int = 512                    # class directions per identity-denoising step
     subspace_dim: int = 0                        # 0: full dim; 0 < k < dim: PCA top-k subspace placement (GeoVirt A)
     subspace_residual: str = "isotropic"         # isotropic (PPCA, safe for N < D) | anisotropic (full orth. cov.)
+    active_var_cutoff: float = 1.0               # 1.0: no cutoff; (0,1): restrict sampling span to active var rank
+    spectrum_alpha: float = 1.0                  # 1.0: unmodified eigvals; < 1: trace-preserving spectrum tempering
     residual_base: str = "classifier_weight"     # classifier_weight (W - frozen offset) | ema_mean (online EMA mu_y)
     ema_momentum: float = 0.9                    # EMA momentum for residual_base: ema_mean
     use_identity_offset: bool = True             # residual: add frozen per-virtual-class offset delta_c before exp_map
@@ -244,6 +295,12 @@ class IdentityDiffusionParams:
             raise ConfigError(where + "subspace_dim > 0 cannot be combined with identity: coordinate")
         if self.subspace_residual not in ("isotropic", "anisotropic"):
             raise ConfigError(where + "subspace_residual must be isotropic or anisotropic")
+        if not 0.0 < self.active_var_cutoff <= 1.0:
+            raise ConfigError(where + "active_var_cutoff must lie in (0, 1]")
+        if not 0.0 < self.spectrum_alpha <= 2.0:
+            raise ConfigError(where + "spectrum_alpha must lie in (0, 2]")
+        if (self.active_var_cutoff < 1.0 or self.spectrum_alpha != 1.0) and self.subspace_dim <= 0:
+            raise ConfigError(where + "active_var_cutoff < 1.0 or spectrum_alpha != 1.0 requires subspace_dim > 0")
         if self.neg_classes_per_batch < 0:
             raise ConfigError(where + "neg_classes_per_batch must be >= 0")
         if self.mutual_crowding not in ("real_high", "none"):
@@ -367,17 +424,25 @@ class IdentityDiffusion(SyntheticGenerator):
         distributed = dist.is_available() and dist.is_initialized()
         prev = None if self.subspace is None or self.subspace["basis"].shape[1] != k else self.subspace["basis"]
         if not distributed or dist.get_rank() == 0:
-            sub = fit_subspace(real, k, prev_basis=prev)
+            sub = fit_subspace(
+                real,
+                k,
+                prev_basis=prev,
+                active_var_cutoff=self.p.active_var_cutoff,
+                spectrum_alpha=self.p.spectrum_alpha,
+            )
         else:
             d = self.dim
             sub = {
                 "mean": torch.empty(d, device=device, dtype=torch.float32),
                 "basis": torch.empty(d, k, device=device, dtype=torch.float32),
                 "pc_std": torch.empty(k, device=device, dtype=torch.float32),
+                "sample_pc_std": torch.empty(k, device=device, dtype=torch.float32),
                 "resid_iso_std": torch.empty((), device=device, dtype=torch.float32),
                 "resid_basis": torch.empty(d, d - k, device=device, dtype=torch.float32),
                 "resid_std": torch.empty(d - k, device=device, dtype=torch.float32),
                 "explained_ratio": torch.empty((), device=device, dtype=torch.float32),
+                "active_rank": torch.empty((), device=device, dtype=torch.int64),
             }
         if distributed:
             for key in sorted(sub):
@@ -465,7 +530,12 @@ class IdentityDiffusion(SyntheticGenerator):
                 if p.identity == "gaussian" and len(real) >= 8
                 else self._effective_subspace_dim
             )
-            self.subspace = fit_subspace(real, k_eff)
+            self.subspace = fit_subspace(
+                real,
+                k_eff,
+                active_var_cutoff=p.active_var_cutoff,
+                spectrum_alpha=p.spectrum_alpha,
+            )
         mean: Any = None
         factor: Any = None
         if p.identity == "gaussian" and p.subspace_dim == 0:
@@ -476,6 +546,8 @@ class IdentityDiffusion(SyntheticGenerator):
         if p.subspace_dim > 0:
             extra["subspace_dim"] = int(self.subspace["basis"].shape[1])
             extra["subspace_explained"] = float(self.subspace["explained_ratio"])
+            if "active_rank" in self.subspace:
+                extra["subspace_active_rank"] = int(self.subspace["active_rank"].item())
         kept = real.new_zeros((0, self.dim))
         chunk = 256
         while len(kept) < p.bank_size and counts["drawn"] < p.max_draws * p.bank_size:
