@@ -502,6 +502,20 @@ class ModernPackagingTest(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(vp @ dst))), 1e-12)
         self.assertTrue(np.allclose(np.linalg.norm(vp, axis=1), np.linalg.norm(vt, axis=1), atol=1e-12))
 
+    def test_single_task_slurm_ddp_detection(self) -> None:
+        from caarma.slurm import is_single_task_slurm_ddp
+
+        # Delta sbatch --nodes=1 --ntasks-per-node=1 --gpus-per-node=4 (Incident 24980237)
+        self.assertTrue(is_single_task_slurm_ddp(4, 1, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS_PER_NODE": "1"}))
+        self.assertTrue(is_single_task_slurm_ddp(4, 1, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS_PER_NODE": "1(x1)"}))
+        self.assertTrue(is_single_task_slurm_ddp(2, 1, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS": "1"}))
+        # Multi-task srun (--ntasks-per-node=4) keeps standard SLURMEnvironment
+        self.assertFalse(is_single_task_slurm_ddp(4, 1, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS_PER_NODE": "4"}))
+        # Single-GPU, multi-node, and non-Slurm launches do not trigger the override
+        self.assertFalse(is_single_task_slurm_ddp(1, 1, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS_PER_NODE": "1"}))
+        self.assertFalse(is_single_task_slurm_ddp(4, 2, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS_PER_NODE": "1"}))
+        self.assertFalse(is_single_task_slurm_ddp(4, 1, {"SLURM_NTASKS_PER_NODE": "1"}))
+
 
 if __name__ == "__main__":
     unittest.main()

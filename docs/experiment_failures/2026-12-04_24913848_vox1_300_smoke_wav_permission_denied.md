@@ -7,4 +7,4 @@
 - **Resolution Path Implemented:**
   - User staged full 1,211-speaker VoxCeleb1 dev + 40-speaker test archives from HuggingFace `ProgramComputer/voxceleb` directly into user-owned `/u/sge2/data/` (`vox1_dev_wav.zip` 31G, `vox1_test_wav.zip` 1.0G, `vox1_meta.csv` 40K; verified complete with `unzip -l` showing `wav/id.../*.wav`).
   - Updated `scripts/delta/vox1_300_smoke.sh` to atomically unpack both archives (with `flock`) onto compute-node local NVMe `/tmp/caarma_vox1_sge2/{dev,test}` at job start, build `/tmp/caarma_vox1_sge2/vox1_300_manifest.csv` deterministically from the full 1,211-speaker pool, and run `ManifestAudio.check_decoding` + P0/P1 GPU unit tests + 1 full real-WAV epoch (`batch_size=200`, `1 x A40`).
-- **Status:** Fix staged; pending Delta GPU verification in `vox1-300-smoke-r3` (incident stays open until `ManifestAudio.check_decoding` and 1-epoch real-WAV training pass).
+- **Status:** Real-WAV unpack + `ManifestAudio.check_decoding` verified **PASS** on Delta GPU node `gpub040` in Job `24980237` (1,211 speakers / 148,642 utterances, 0 test overlap); end-to-end 1-epoch training verification transferred to Incident `24980237` retry.

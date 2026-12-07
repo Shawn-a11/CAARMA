@@ -89,17 +89,23 @@ export CAARMA_RUN_ROOT="$RUN_DIR"
 
 python - <<'PYEOF' | tee "$OUT/decode_check.json"
 import json
+from lightning_fabric.plugins.environments import LightningEnvironment
 from caarma.config import load_config
 from caarma.registry import build
+from caarma.slurm import is_single_task_slurm_ddp
 from caarma.train import count_speakers
 import caarma.components  # noqa: F401
 
 cfg = load_config("configs/experiments/caarma_3p09.yaml", validate_components=True)
 n_spk = count_speakers(cfg.data.train_manifest)
 assert n_spk == 1211, f"Expected 1211 Vox1 dev speakers, got {n_spk}"
+single_task_ddp = is_single_task_slurm_ddp(cfg.compute.devices, cfg.compute.num_nodes)
+assert single_task_ddp, "Expected single-task Slurm DDP detection under Delta --ntasks-per-node=1"
+assert LightningEnvironment() is not None
 ds = build("dataset", cfg.dataset.name, cfg.dataset.params)
 rep = ds.check_decoding(cfg.data, per_format=4)
 rep["num_speakers"] = n_spk
+rep["single_task_slurm_ddp"] = single_task_ddp
 print(json.dumps(rep, indent=2))
 PYEOF
 

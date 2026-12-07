@@ -36,6 +36,7 @@ from pytorch_lightning.strategies import DDPStrategy
 import caarma.components  # noqa: F401  (registers implementations)
 from caarma.config import ExperimentConfig, load_config, run_hash, run_id, to_dict
 from caarma.registry import ConfigError, build
+from caarma.slurm import is_single_task_slurm_ddp
 
 
 def _find_repo_root() -> Path:
@@ -580,9 +581,10 @@ def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smok
         missing, unexpected = task.load_state_dict(map_legacy_state_dict(state), strict=False)
         print(f"INIT_CHECKPOINT {config.init_checkpoint} missing={len(missing)} unexpected={len(unexpected)}")
 
-    (run_dir / "resolved_config.json").write_text(json.dumps(to_dict(config), indent=1, sort_keys=True))
-    (run_dir / "run.json").write_text(json.dumps(meta, indent=1))
-    print("RUN " + json.dumps(meta))
+    if int(os.environ.get("LOCAL_RANK", "0")) == 0:
+        (run_dir / "resolved_config.json").write_text(json.dumps(to_dict(config), indent=1, sort_keys=True))
+        (run_dir / "run.json").write_text(json.dumps(meta, indent=1))
+        print("RUN " + json.dumps(meta))
 
     smoke = smoke_steps > 0
     ckpt_dir = str(run_dir / "checkpoints")
@@ -591,9 +593,15 @@ def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smok
     last5_checkpoint = ModelCheckpoint(monitor="val_epoch", save_top_k=5, mode="max",
                                        filename="last5_e{epoch:02d}", dirpath=ckpt_dir, save_last=False)
     c = config.compute
+    plugins = None
+    if is_single_task_slurm_ddp(c.devices, c.num_nodes):
+        from lightning_fabric.plugins.environments import LightningEnvironment
+
+        plugins = [LightningEnvironment()]
     trainer = Trainer(
         strategy=DDPStrategy(find_unused_parameters=True, gradient_as_bucket_view=True, static_graph=False)
         if c.devices * c.num_nodes > 1 else "auto",
+        plugins=plugins,
         accelerator="gpu", devices=c.devices, num_nodes=c.num_nodes, max_epochs=config.optim.epochs,
         logger=False, num_sanity_val_steps=0, sync_batchnorm=c.sync_batchnorm, precision=c.precision,
         callbacks=[] if smoke else [checkpoint, last5_checkpoint], enable_checkpointing=not smoke,
