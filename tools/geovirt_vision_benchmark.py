@@ -434,18 +434,28 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
                         loss_syn = F.cross_entropy(syn_logits, syn_labels + num_classes)
                         loss = loss_real + args.syn_weight * loss_syn
                         with torch.no_grad():
-                            real_cos_acc += float((src_x.detach() * src_mu).sum(1).mean().item())
                             syn_cos_acc += float((syn_x.detach() * dst_w).sum(1).mean().item())
                     else:
                         loss = loss_real
             else:
                 real_logits = am_softmax_logits(x_f, W, labels, args.margin, args.scale)
                 loss = F.cross_entropy(real_logits, labels)
-                if arm == "center_loss" and epoch >= args.start_epoch:
+                if arm in {"center_loss", "center_loss_low", "center_loss_high"} and epoch >= args.start_epoch:
                     valid = ema_seen[labels]
                     if valid.any():
+                        if arm == "center_loss_low":
+                            c_w = args.center_low_weight
+                        elif arm == "center_loss_high":
+                            c_w = args.center_high_weight
+                        else:
+                            c_w = args.syn_weight
                         c_loss = (1.0 - (x_f[valid] * ema_means[labels[valid]].detach()).sum(1)).mean()
-                        loss = loss + args.syn_weight * c_loss
+                        loss = loss + c_w * c_loss
+
+            with torch.no_grad():
+                valid_cos = ema_seen[labels]
+                if valid_cos.any():
+                    real_cos_acc += float((x_f.detach()[valid_cos] * ema_means[labels[valid_cos]]).sum(1).mean().item())
 
             loss.backward()
             opt.step()
@@ -482,7 +492,8 @@ def run_one(arm: str, seed: int, train_items, test_items, num_classes: int, args
             print(
                 f"[{args.dataset} | {arm:24s} | s={seed} | ep={epoch+1:02d}] "
                 f"R@1={ev['R@1']:.2f} R@2={ev['R@2']:.2f} erank={ev['test_erank']:.1f} "
-                f"intra(r/s)={row['train_real_intra_cos']:.3f}/{row['train_syn_intra_cos']:.3f} "
+                f"test_intra={ev['test_intra_cos']:.3f} "
+                f"train_intra(r/s)={row['train_real_intra_cos']:.3f}/{row['train_syn_intra_cos']:.3f} "
                 f"k_act={row['train_k_active_mean']:.0f} neg/pos={row['train_neg_pos_sum_median']:.3f}",
                 flush=True,
             )
@@ -525,6 +536,8 @@ def main():
                         help="Freeze pretrained backbone for N initial epochs while head and W align")
     parser.add_argument("--samples-per-class", type=int, default=2)
     parser.add_argument("--syn-weight", type=float, default=0.1)
+    parser.add_argument("--center-low-weight", type=float, default=0.5)
+    parser.add_argument("--center-high-weight", type=float, default=4.0)
     parser.add_argument("--margin", type=float, default=0.2)
     parser.add_argument("--scale", type=float, default=30.0)
     parser.add_argument("--ema-momentum", type=float, default=0.9)
@@ -564,19 +577,28 @@ def main():
         sub = [r for r in runs if r["arm"] == arm]
         last_r1 = [r["last_epoch"]["R@1"] for r in sub]
         last3_r1 = [r["last3_mean_R1"] for r in sub]
+        last_erank = [r["last_epoch"]["test_erank"] for r in sub]
+        last_tr_ic = [r["last_epoch"]["train_real_intra_cos"] for r in sub]
+        last_te_ic = [r["last_epoch"]["test_intra_cos"] for r in sub]
         summary[arm] = {
             "seeds": seeds,
             "last_R1_mean": float(np.mean(last_r1)),
             "last_R1_std": float(np.std(last_r1)),
             "last3_R1_mean": float(np.mean(last3_r1)),
             "last3_R1_std": float(np.std(last3_r1)),
+            "test_erank_mean": float(np.mean(last_erank)),
+            "train_intra_cos_mean": float(np.mean(last_tr_ic)),
+            "test_intra_cos_mean": float(np.mean(last_te_ic)),
         }
     report = {"dataset": args.dataset, "args": {k: str(v) for k, v in vars(args).items()}, "summary": summary, "runs": runs}
     (args.out / f"{args.dataset}_summary.json").write_text(json.dumps(report, indent=2))
-    print("\n=== TABLE 2 SUMMARY (Last-Epoch R@1 Mean +/- Std) ===")
+    print("\n=== TABLE 2 SUMMARY (Last-Epoch R@1 Mean +/- Std | erank | intra_cos) ===")
     for arm, s in summary.items():
-        print(f"{arm:18s} | last R@1 = {s['last_R1_mean']:.2f} +/- {s['last_R1_std']:.2f} "
-              f"| last3 R@1 = {s['last3_R1_mean']:.2f} +/- {s['last3_R1_std']:.2f}")
+        print(
+            f"{arm:24s} | last R@1 = {s['last_R1_mean']:.2f} +/- {s['last_R1_std']:.2f} "
+            f"| last3 = {s['last3_R1_mean']:.2f} | erank = {s['test_erank_mean']:.1f} "
+            f"| tr_ic = {s['train_intra_cos_mean']:.3f} | te_ic = {s['test_intra_cos_mean']:.3f}"
+        )
 
 
 if __name__ == "__main__":
