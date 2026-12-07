@@ -131,3 +131,35 @@ def breakdown_frr_at_threshold(
         "short_lt4s_frr": _rate(short_miss, short_pos),
         "short_lt4s_count": int(short_pos),
     }
+
+
+def effective_rank(vectors: np.ndarray) -> float:
+    """Effective rank exp(-sum p_i log p_i) of centered evaluation embeddings."""
+    arr = np.asarray(vectors, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2:
+        return 0.0
+    centered = arr - arr.mean(axis=0, keepdims=True)
+    s = np.linalg.svd(centered, full_matrices=False, compute_uv=False)
+    eig = np.maximum(s * s, 0.0)
+    eig = eig[eig > 1e-12]
+    if eig.size == 0:
+        return 0.0
+    p = eig / eig.sum()
+    return float(np.exp(-np.sum(p * np.log(p))))
+
+
+def score_tail_stats(
+    labels: Sequence[int] | np.ndarray,
+    scores: Sequence[float] | np.ndarray,
+) -> dict[str, float | None]:
+    """Target (mean / p05) and impostor (mean / p95) cosine score distribution diagnostics."""
+    y = np.asarray(labels, dtype=np.int64)
+    s = np.asarray(scores, dtype=np.float64)
+    pos = s[y == 1]
+    neg = s[y == 0]
+    return {
+        "test_target_cos_mean": None if pos.size == 0 else float(np.mean(pos)),
+        "test_target_cos_p05": None if pos.size == 0 else float(np.percentile(pos, 5.0)),
+        "test_impostor_cos_mean": None if neg.size == 0 else float(np.mean(neg)),
+        "test_impostor_cos_p95": None if neg.size == 0 else float(np.percentile(neg, 95.0)),
+    }

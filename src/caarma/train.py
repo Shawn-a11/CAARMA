@@ -156,7 +156,10 @@ class CaarmaTask(LightningModule):
                   and self.current_epoch >= self.config.synthetic.shared_start_epoch)
         syn_loss = None
         if shared:
-            real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic)
+            if self.config.synthetic.decoupled_real_softmax:
+                real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic, decouple_real=True)
+            else:
+                real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic)
             total = real_loss + self.synthetic_weight * syn_loss
         elif synthetic is not None:
             syn_loss, _ = self.loss.synthetic(synthetic)
@@ -405,7 +408,13 @@ class CaarmaTask(LightningModule):
         return labels, scores
 
     def on_validation_epoch_end(self):
-        from caarma.metrics import breakdown_frr_at_threshold, eer_with_threshold, min_dcf
+        from caarma.metrics import (
+            breakdown_frr_at_threshold,
+            eer_with_threshold,
+            effective_rank,
+            min_dcf,
+            score_tail_stats,
+        )
         if dist.is_available() and dist.is_initialized():
             n = dist.get_world_size()
             vectors, mappings, durations_parts = [None] * n, [None] * n, [None] * n
@@ -433,11 +442,15 @@ class CaarmaTask(LightningModule):
             eval_root=self.config.data.eval_root,
             durations_sec=eval_durations,
         )
+        erank_val = effective_rank(eval_vectors)
+        tail_stats = score_tail_stats(labels, scores)
         summary = {
             "epoch": int(self.current_epoch),
             "eer": value * 100.0,
             "min_dcf_1e2": dcf2,
             "min_dcf_1e3": dcf3,
+            "test_erank": erank_val,
+            **tail_stats,
             **breakdown,
         }
         self._last_eval_summary = summary
@@ -448,6 +461,7 @@ class CaarmaTask(LightningModule):
         self.log("cosine_eer", value * 100, sync_dist=True)
         self.log("cosine_minDCF(10-2)", dcf2, sync_dist=True)
         self.log("cosine_minDCF(10-3)", dcf3, sync_dist=True)
+        self.log("test_erank", erank_val, sync_dist=True)
         self.log("val_epoch", float(self.current_epoch), sync_dist=True)
 
 

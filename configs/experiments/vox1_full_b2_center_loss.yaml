@@ -1,0 +1,13 @@
+# Full 1,211-speaker VoxCeleb1 Main Matrix — Arm B2: CenterLoss control (branched from B0=no_synthetic before_ep16.ckpt).
+# Uses the exact same epoch-16 empirical speaker mean mu_y fit() as GeoVirt, with zero virtual classes.
+# Override structure.params.weight via CLI if running both mid/high weights in the compression-rank envelope.
+base: no_synthetic.yaml
+name: vox1_full_b2_center_loss
+structure:
+  name: center_loss
+  params:
+    weight: 0.5
+    start_epoch: 16
+output:
+  title: vox1_full_b2_center_loss
+  save_top_k: 1

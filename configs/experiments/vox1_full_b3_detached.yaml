@@ -1,0 +1,10 @@
+# Full 1,211-speaker VoxCeleb1 Main Matrix — Arm B3_detached (branched from B0 before_ep16.ckpt).
+# Identical to B3_decoupled except borrow_gradient: false, cleanly separating classifier-prototype shaping
+# from differentiable Riemannian parallel-transport gradient flowing back into the encoder.
+base: vox1_full_b3_decoupled.yaml
+name: vox1_full_b3_detached
+generator:
+  params:
+    borrow_gradient: false
+output:
+  title: vox1_full_b3_detached

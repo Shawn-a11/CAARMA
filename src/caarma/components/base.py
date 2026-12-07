@@ -52,8 +52,12 @@ class SpeakerLoss(nn.Module):
         raise NotImplementedError  # pragma: no cover
 
     def shared(self, embeddings: torch.Tensor, labels: torch.Tensor,
-               batch: SyntheticBatch) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """One softmax over real + synthetic classes: (real-row loss, synthetic-row loss, real top-1 accuracy)."""
+               batch: SyntheticBatch, *, decouple_real: bool = False) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Shared softmax over real + synthetic classes: (real-row loss, synthetic-row loss, real top-1 accuracy).
+
+        When ``decouple_real=True``, real rows see ONLY real class weights in their softmax denominator while
+        synthetic rows still see the full shared ``[real | virtual]`` denominator.
+        """
         raise NotImplementedError  # pragma: no cover
 
 

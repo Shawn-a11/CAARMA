@@ -60,15 +60,17 @@ class AMSoftmax(SpeakerLoss):
                             batch.labels, self.margin, self.scale)
         return F.cross_entropy(logits, batch.labels), _top1(logits, batch.labels)
 
-    def shared(self, embeddings, labels, batch: SyntheticBatch):
+    def shared(self, embeddings, labels, batch: SyntheticBatch, *, decouple_real: bool = False):
         """One softmax over [real classes | this batch's synthetic classes] (MemVir-style virtual classes).
 
-        Real rows now also see the synthetic columns as negatives, so a recording of Alice is pushed away from the
-        synthetic speakers next to her; synthetic rows are classified among real and synthetic classes alike.
-        Returns (real-row loss, synthetic-row loss, real-row top-1 accuracy over all classes).
+        When ``decouple_real=False`` (coupled), real rows also see synthetic columns as negatives.
+        When ``decouple_real=True`` (decoupled), real rows use only the real-speaker denominator ``self.W``
+        while synthetic rows are still classified against ``[self.W | batch.class_weights]``.
+        Returns (real-row loss, synthetic-row loss, real-row top-1 accuracy).
         """
         weights = torch.cat([self.W, batch.class_weights.to(self.W.device, self.W.dtype)], dim=1)
-        real_logits = _am_logits(embeddings, weights, labels, self.margin, self.scale)
+        real_weights = self.W if decouple_real else weights
+        real_logits = _am_logits(embeddings, real_weights, labels, self.margin, self.scale)
         syn_labels = batch.labels + self.W.shape[1]
         syn_logits = _am_logits(batch.embeddings, weights, syn_labels, self.margin, self.scale)
         return (F.cross_entropy(real_logits, labels), F.cross_entropy(syn_logits, syn_labels),

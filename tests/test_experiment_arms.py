@@ -60,6 +60,14 @@ ARMS = {
     "vox1_300_b3_geovirt_mild": ("vox1_300_b0", {"generator", "synthetic.weight", "synthetic.shared_softmax",
                                                  "synthetic.shared_start_epoch"}),
     "vox1_300_b4_geovirt_mild_detached": ("vox1_300_b3_geovirt_mild", {G + "borrow_gradient"}),
+    # G. Full 1,211-speaker VoxCeleb1 main matrix (standard 3.11 beat, B0 = no_synthetic, active-spectrum tempering)
+    "vox1_full_b2_center_loss": ("no_synthetic", {"structure"}),
+    "vox1_full_b3_decoupled": ("no_synthetic", {"generator", "synthetic.weight", "synthetic.shared_softmax",
+                                                "synthetic.shared_start_epoch", "synthetic.decoupled_real_softmax"}),
+    "vox1_full_b3_detached": ("vox1_full_b3_decoupled", {G + "borrow_gradient"}),
+    "vox1_full_b4_coupled_mild": ("vox1_full_b3_decoupled", {G + "neg_classes_per_batch",
+                                                             "synthetic.decoupled_real_softmax"}),
+    "vox1_full_b5_euc_decoupled": ("vox1_full_b3_decoupled", {G + "transport_mode"}),
 }
 
 

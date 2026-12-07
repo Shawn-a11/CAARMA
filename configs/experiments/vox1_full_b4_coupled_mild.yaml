@@ -1,0 +1,12 @@
+# Full 1,211-speaker VoxCeleb1 Main Matrix — Arm B4_coupled_mild (branched from B0 before_ep16.ckpt).
+# Tests mild coupled real-softmax denominator under from-scratch speech training, strictly locked to
+# K_active = 50 + 950 = 1,000 (Gradient Oracle neg/pos ~ 0.026; never enlarged to avoid MemVir over-compression).
+base: vox1_full_b3_decoupled.yaml
+name: vox1_full_b4_coupled_mild
+generator:
+  params:
+    neg_classes_per_batch: 950
+synthetic:
+  decoupled_real_softmax: false
+output:
+  title: vox1_full_b4_coupled_mild

@@ -516,6 +516,59 @@ class ModernPackagingTest(unittest.TestCase):
         self.assertFalse(is_single_task_slurm_ddp(4, 2, {"SLURM_JOB_ID": "24980237", "SLURM_NTASKS_PER_NODE": "1"}))
         self.assertFalse(is_single_task_slurm_ddp(4, 1, {"SLURM_NTASKS_PER_NODE": "1"}))
 
+    def test_decoupled_real_softmax_schema_hash_and_full_1211_configs(self) -> None:
+        # decoupled_real_softmax: true requires shared_softmax: true
+        bad = self.write(
+            "bad_decoupled.yaml",
+            "base: base.yaml\nname: bad_decoupled\nsynthetic: {shared_softmax: false, decoupled_real_softmax: true}\n",
+        )
+        with self.assertRaises(ConfigError):
+            load_config(bad, validate_components=True)
+
+        # Default decoupled_real_softmax=false preserves exact pre-refactor hash
+        for rel, expected in PRE_REFACTOR_HASHES.items():
+            cfg = load_config(ROOT / rel, validate_components=True)
+            self.assertEqual(run_hash(cfg), expected, rel)
+
+        # Validate full 1,211-speaker 6-arm configs (B0 = no_synthetic + 5 branched arms)
+        b0 = load_config(ROOT / "configs/experiments/no_synthetic.yaml", validate_components=True)
+        b2 = load_config(ROOT / "configs/experiments/vox1_full_b2_center_loss.yaml", validate_components=True)
+        b3 = load_config(ROOT / "configs/experiments/vox1_full_b3_decoupled.yaml", validate_components=True)
+        b3d = load_config(ROOT / "configs/experiments/vox1_full_b3_detached.yaml", validate_components=True)
+        b4 = load_config(ROOT / "configs/experiments/vox1_full_b4_coupled_mild.yaml", validate_components=True)
+        b5 = load_config(ROOT / "configs/experiments/vox1_full_b5_euc_decoupled.yaml", validate_components=True)
+
+        for cfg in (b0, b2, b3, b3d, b4, b5):
+            self.assertEqual(cfg.optim.warmup_steps, 2000)
+            self.assertEqual(cfg.optim.epochs, 30)
+            self.assertEqual(cfg.data.batch_size, 50)
+            self.assertEqual(cfg.compute.devices, 4)
+
+        self.assertTrue(b3.synthetic.decoupled_real_softmax)
+        self.assertEqual(b3.generator.params["active_var_cutoff"], 0.99)
+        self.assertEqual(b3.generator.params["spectrum_alpha"], 0.7)
+        self.assertEqual(b3.generator.params["subspace_residual"], "anisotropic")
+        self.assertFalse(b3d.generator.params["borrow_gradient"])
+        self.assertFalse(b4.synthetic.decoupled_real_softmax)
+        self.assertEqual(b4.generator.params["classes_per_batch"] + b4.generator.params["neg_classes_per_batch"], 1000)
+        self.assertEqual(b5.generator.params["transport_mode"], "euclidean")
+        self.assertNotEqual(run_hash(b3), run_hash(b4))
+
+    def test_effective_rank_and_score_tail_stats(self) -> None:
+        import numpy as np
+
+        from caarma.metrics import effective_rank, score_tail_stats
+
+        # Orthogonal unit vectors in R^8 centered -> 7 non-zero equal eigenvalues => erank == 7.0
+        er = effective_rank(np.eye(8, dtype=np.float64))
+        self.assertAlmostEqual(er, 7.0, places=5)
+
+        stats = score_tail_stats([1, 1, 1, 0, 0, 0], [0.9, 0.7, 0.5, 0.1, 0.2, 0.4])
+        self.assertAlmostEqual(stats["test_target_cos_mean"], 0.7, places=6)
+        self.assertAlmostEqual(stats["test_target_cos_p05"], 0.52, places=6)
+        self.assertAlmostEqual(stats["test_impostor_cos_mean"], 7.0 / 30.0, places=6)
+        self.assertAlmostEqual(stats["test_impostor_cos_p95"], 0.38, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

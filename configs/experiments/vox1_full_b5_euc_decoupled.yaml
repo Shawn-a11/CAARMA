@@ -1,0 +1,10 @@
+# Full 1,211-speaker VoxCeleb1 Main Matrix — Arm B5_euc_decoupled (branched from B0 before_ep16.ckpt).
+# End-to-end speech verification of Proposition 1: Euclidean residual shift collapses synthetic variance
+# and shrinks encoder gradients relative to Riemannian parallel transport (B3_decoupled).
+base: vox1_full_b3_decoupled.yaml
+name: vox1_full_b5_euc_decoupled
+generator:
+  params:
+    transport_mode: euclidean
+output:
+  title: vox1_full_b5_euc_decoupled

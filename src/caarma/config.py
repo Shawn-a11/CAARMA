@@ -99,6 +99,10 @@ class SyntheticLossConfig(_StrictConfigModel):
     weight: Union[StrictFloatVal, StrictStrVal] = "inverse_num_speakers"  # CAARMA: 1 / num_speakers
     shared_softmax: StrictBoolVal = False  # True: one softmax over real + synthetic classes
     shared_start_epoch: StrictIntVal = 0  # synthetic classes join the shared softmax from this epoch
+    decoupled_real_softmax: StrictBoolVal = Field(
+        default=False,
+        json_schema_extra={"omit_if_false": True},
+    )  # True: real samples use real-only denominator; synthetic samples use shared [real | virtual] denominator
 
     @model_validator(mode="after")
     def _check(self) -> SyntheticLossConfig:
@@ -108,6 +112,8 @@ class SyntheticLossConfig(_StrictConfigModel):
             raise ValueError("synthetic.weight must be non-negative")
         if self.shared_start_epoch < 0:
             raise ValueError("synthetic.shared_start_epoch must be >= 0")
+        if self.decoupled_real_softmax and not self.shared_softmax:
+            raise ValueError("synthetic.decoupled_real_softmax requires synthetic.shared_softmax: true")
         return self
 
 
@@ -379,6 +385,8 @@ def to_dict(config: ExperimentConfig, scientific_only: bool = False) -> Dict[str
                     continue
                 val = getattr(obj, name)
                 if scientific_only and extra.get("omit_if_none") and val is None:
+                    continue
+                if scientific_only and extra.get("omit_if_false") and val is False:
                     continue
                 out[name] = walk(val)
             if scientific_only and isinstance(obj, Component) and obj.name in _OMIT_DEFAULT_COMPONENT_PARAMS:

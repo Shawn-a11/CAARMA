@@ -299,6 +299,30 @@ class SpectrumTemperingTest(unittest.TestCase):
             torch.testing.assert_close(drawn.norm(dim=1), torch.ones(16, device=DEVICE), atol=1e-5, rtol=0.0)
             self.assertLess(float(drawn[:, 12:].abs().max().item()), 1e-6)
 
+    def test_decoupled_real_softmax_isolates_real_denominator_and_shares_syn_denominator(self):
+        from caarma.components.base import SyntheticBatch
+
+        loss_fn = build("loss", "am_softmax", {"margin": 0.2, "scale": 30.0},
+                        embedding_dim=32, num_speakers=12).to(DEVICE)
+        g = torch.Generator(device=DEVICE).manual_seed(77)
+        x = F.normalize(torch.randn(8, 32, device=DEVICE, generator=g), dim=1)
+        y = torch.arange(8, device=DEVICE)
+        syn_x = F.normalize(torch.randn(6, 32, device=DEVICE, generator=g), dim=1)
+        syn_y = torch.arange(6, device=DEVICE)
+        syn_w = F.normalize(torch.randn(32, 20, device=DEVICE, generator=g), dim=0)
+        syn_batch = SyntheticBatch(embeddings=syn_x, labels=syn_y, class_weights=syn_w)
+
+        real_only, acc_only = loss_fn.real(x, y)
+        real_coupled, syn_coupled, _ = loss_fn.shared(x, y, syn_batch, decouple_real=False)
+        real_decoupled, syn_decoupled, acc_decoupled = loss_fn.shared(x, y, syn_batch, decouple_real=True)
+
+        # Decoupled real loss must equal pure real-only AM-Softmax and strictly differ from coupled MemVir real loss
+        torch.testing.assert_close(real_decoupled, real_only, atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(acc_decoupled, acc_only, atol=1e-6, rtol=0.0)
+        self.assertGreater(float(real_coupled.item()), float(real_decoupled.item()))
+        # Synthetic loss still sees the full shared [real | virtual] denominator
+        torch.testing.assert_close(syn_decoupled, syn_coupled, atol=1e-6, rtol=0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

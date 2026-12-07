@@ -1,0 +1,35 @@
+# Full 1,211-speaker VoxCeleb1 Main Matrix — Arm B3_decoupled (Core Method, branched from B0=no_synthetic before_ep16.ckpt).
+# Decoupled real softmax (real samples see real-only denominator; synthetic samples see shared [real | virtual]),
+# active-spectrum tempering (cutoff=0.99, alpha=0.7, anisotropic -> 0.01 deg conic match, zero null-space leakage),
+# and differentiable Riemannian parallel transport from online EMA speaker means mu_y.
+# Calibrate synthetic.weight into |g_syn| / |g_real| in [0.08, 0.20] via tools/calibrate_syn_weight.py before launch.
+base: no_synthetic.yaml
+name: vox1_full_b3_decoupled
+generator:
+  name: identity_diffusion
+  params:
+    identity: gaussian
+    recordings: residual
+    residual_base: ema_mean
+    use_identity_offset: false
+    transport_mode: riemannian
+    borrow_gradient: true
+    joint: false
+    start_epoch: 16
+    refresh_every: 5
+    subspace_dim: 32
+    subspace_residual: anisotropic
+    active_var_cutoff: 0.99
+    spectrum_alpha: 0.7
+    bank_size: 4000
+    classes_per_batch: 50
+    neg_classes_per_batch: 1950
+    mutual_crowding: none
+    samples_per_class: 2
+synthetic:
+  weight: 0.5
+  shared_softmax: true
+  shared_start_epoch: 16
+  decoupled_real_softmax: true
+output:
+  title: vox1_full_b3_decoupled

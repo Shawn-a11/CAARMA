@@ -564,6 +564,13 @@ class SyntheticLossSchema(_StrictModel):
     weight: Union[StrictFloatVal, Literal["inverse_num_speakers"]] = "inverse_num_speakers"
     shared_softmax: StrictBoolVal = False
     shared_start_epoch: StrictIntVal = 0
+    decoupled_real_softmax: StrictBoolVal = False
+
+    @model_validator(mode="after")
+    def _check(self) -> SyntheticLossSchema:
+        if self.decoupled_real_softmax and not self.shared_softmax:
+            raise ValueError("synthetic.decoupled_real_softmax requires synthetic.shared_softmax: true")
+        return self
 
 
 class OptimSchema(_StrictModel):
