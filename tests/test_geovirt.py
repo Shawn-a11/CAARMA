@@ -247,7 +247,7 @@ class CenterLossControlTest(unittest.TestCase):
         ctrl.set_epoch(2)
         x2 = torch.randn(16, 192, device=DEVICE, requires_grad=True)
         l1 = ctrl(x2, y)
-        self.assertGreater(float(l1), 0.0)
+        self.assertGreater(float(l1.detach()), 0.0)
         l1.backward()
         self.assertTrue(torch.isfinite(x2.grad).all() and float(x2.grad.abs().sum()) > 0)
 

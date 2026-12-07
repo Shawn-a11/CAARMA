@@ -676,6 +676,7 @@ class IdentityDiffusion(SyntheticGenerator):
                     tangent = transported
                 samples = exp_map(base, tangent)
             active_w = self._active_weights(z, chosen, neg, class_weights.dtype)
+            grad_enabled = torch.is_grad_enabled()
             with torch.no_grad():
                 syn_med = float((F.normalize(samples.detach().float(), dim=1) * base).sum(dim=1).median().item())
                 real_med = float((x.detach().float() * own.detach().float()).sum(dim=1).median().item())
@@ -691,7 +692,7 @@ class IdentityDiffusion(SyntheticGenerator):
                     "neg_pos_sum_med": neg_pos_med,
                     "k_active": float(active_w.shape[1]),
                 }
-                if torch.is_grad_enabled():
+                if grad_enabled:
                     self._epoch_syn_cos.append(syn_med)
                     self._epoch_real_cos.append(real_med)
                     self._epoch_neg_pos.append(neg_pos_med)
