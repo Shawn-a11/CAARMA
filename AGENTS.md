@@ -28,6 +28,15 @@ change the method, learning rate, data, scoring or resource budget.
 - Before a retry, preserve a separate failure incident and read the failure
   ledger plus relevant earlier incidents. Repair the actual failing call path,
   not merely its installed dependencies. Add a regression that exposes it.
+- **Slurm Spool Path Contract (Incident `25092609` / `25092621`)**: Never use
+  `$(dirname "$0")` inside a Slurm batch script to locate sibling scripts or
+  repo files — Slurm copies the submitted script into
+  `/var/spool/slurmd/job<ID>/slurm_script`, causing `ExitCode 127` (`No such
+  file or directory`). Always resolve repository paths from
+  `${SLURM_SUBMIT_DIR:-$(pwd)}` (or submit the main launcher directly with
+  `--export=ALL,...`), and verify wrapper scripts under a simulated spool
+  directory before submitting. Also right-size `--time` (e.g., `02:00:00` for
+  ~55-min 4xA40 full-Vox1 runs) to accelerate Slurm backfill scheduling.
 
 ## Required Verification
 

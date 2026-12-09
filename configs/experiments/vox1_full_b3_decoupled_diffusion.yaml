@@ -1,0 +1,10 @@
+# Full 1,211-speaker VoxCeleb1 Main Matrix — Arm B3_decoupled_diffusion (paired Subspace-Diffusion arm for B3_decoupled).
+# Identical to vox1_full_b3_decoupled.yaml except generator.params.identity: diffusion (32-d PCA subspace MLP denoiser,
+# stop-gradient joint: false, trained from epoch 0; virtual bank sampled from epoch 16 and refreshed every 5 epochs).
+base: vox1_full_b3_decoupled.yaml
+name: vox1_full_b3_decoupled_diffusion
+generator:
+  params:
+    identity: diffusion
+output:
+  title: vox1_full_b3_decoupled_diffusion
