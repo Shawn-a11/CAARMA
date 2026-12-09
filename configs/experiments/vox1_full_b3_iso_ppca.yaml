@@ -1,0 +1,12 @@
+# Full 1,211-speaker VoxCeleb1 Ablation — Arm A4: B3_iso_ppca (turns off Active-Spectrum Tempering).
+# Identical to vox1_full_b3_decoupled.yaml except subspace_residual: isotropic, active_var_cutoff: 1.0,
+# spectrum_alpha: 1.0 — isolates the exact EER/FRR gain from eliminating null-space leakage & phi_ext calibration.
+base: vox1_full_b3_decoupled.yaml
+name: vox1_full_b3_iso_ppca
+generator:
+  params:
+    subspace_residual: isotropic
+    active_var_cutoff: 1.0
+    spectrum_alpha: 1.0
+output:
+  title: vox1_full_b3_iso_ppca
