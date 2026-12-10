@@ -27,7 +27,7 @@ generator:
     mutual_crowding: none
     samples_per_class: 2
 synthetic:
-  weight: 0.5
+  weight: 0.12
   shared_softmax: true
   shared_start_epoch: 16
   decoupled_real_softmax: true
