@@ -163,6 +163,8 @@ class CRPParamsSchema(_StrictModel):
     source_history_size: StrictIntVal = 4
     fresh_start_epoch: StrictIntVal = 1
     t: StrictFloatVal = 0.5
+    interpolation: Literal["lerp", "slerp"] = "lerp"
+    refresh_in_g_step: StrictBoolVal = False
 
     @model_validator(mode="after")
     def _check(self) -> CRPParamsSchema:
@@ -315,6 +317,34 @@ class ReDimNetSpaceParamsSchema(_StrictModel):
         return self
 
 
+class ProjectionMLPParamsSchema(_StrictModel):
+    hidden: StrictIntVal = 256
+    dropout: StrictFloatVal = 0.1
+    lr: StrictFloatVal = 2e-3
+    betas: tuple[StrictFloatVal, StrictFloatVal] = (0.5, 0.999)
+    schedule: Literal["paired", "source_state_machine"] = "paired"
+    pretrain_epochs: StrictIntVal = 15
+    pretrain_g_steps: StrictIntVal = 5
+    reduction: Literal["sum", "mean"] = "mean"
+    g_mode: Literal["fake_only", "paired"] = "fake_only"
+    lambda_mode: Literal["dynamic", "fixed"] = "dynamic"
+    lambda_init: StrictFloatVal = 0.05
+    lambda_floor: StrictFloatVal = 1e-4
+    lambda_cap: StrictFloatVal = 0.05
+    lambda_fixed: StrictFloatVal = 0.02
+    lambda_pretrain: StrictFloatVal = 5e-4
+    init_logit_scale: StrictFloatVal = 4.0
+
+    @model_validator(mode="after")
+    def _check(self) -> ProjectionMLPParamsSchema:
+        where = "critic/projection_mlp_d: "
+        if self.hidden < 16 or not 0.0 <= self.dropout < 0.9:
+            raise ValueError(where + "hidden >= 16 and 0 <= dropout < 0.9")
+        if self.lr <= 0 or self.lambda_floor > self.lambda_cap or self.init_logit_scale <= 0:
+            raise ValueError(where + "lr > 0, lambda_floor <= lambda_cap, init_logit_scale > 0")
+        return self
+
+
 # --- structure ---
 class PaCMAPParamsSchema(_StrictModel):
     variant: Literal["pacmap", "repulsor"] = "pacmap"
@@ -453,6 +483,11 @@ class ReDimNetSpaceSlot(_SlotEntry):
     params: ReDimNetSpaceParamsSchema = Field(default_factory=ReDimNetSpaceParamsSchema)
 
 
+class ProjectionMLPSlot(_SlotEntry):
+    name: Literal["projection_mlp_d"] = "projection_mlp_d"
+    params: ProjectionMLPParamsSchema = Field(default_factory=ProjectionMLPParamsSchema)
+
+
 class NoStructureSlot(_SlotEntry):
     name: Literal["none"] = "none"
     params: EmptyParamsSchema = Field(default_factory=EmptyParamsSchema)
@@ -483,7 +518,9 @@ GeneratorSlotSpec = Annotated[
     ],
     Field(discriminator="name"),
 ]
-CriticSlotSpec = Annotated[Union[NoCriticSlot, HubertMixupSlot, ReDimNetSpaceSlot], Field(discriminator="name")]
+CriticSlotSpec = Annotated[
+    Union[NoCriticSlot, HubertMixupSlot, ReDimNetSpaceSlot, ProjectionMLPSlot], Field(discriminator="name")
+]
 StructureSlotSpec = Annotated[Union[NoStructureSlot, PaCMAPSlot, CenterLossSlot], Field(discriminator="name")]
 
 
@@ -503,7 +540,7 @@ KNOWN_COMPONENTS: dict[str, tuple[str, ...]] = {
     "encoder": ("ecapa_tdnn", "mfa_conformer", "redimnet2"),
     "loss": ("am_softmax",),
     "generator": ("crp", "distribution", "identity_diffusion", "midpoint", "none", "repulsor_diffusion"),
-    "critic": ("hubert_mixup_d", "none", "redimnet_space"),
+    "critic": ("hubert_mixup_d", "none", "projection_mlp_d", "redimnet_space"),
     "structure": ("center_loss", "none", "pacmap"),
 }
 

@@ -1,0 +1,37 @@
+# Full 1,211-speaker VoxCeleb1 — 3.028 Full-Method Recipe with FIXED Projection-MLP-D.
+# Combines persistent fresh-both CRP + SLERP(t=0.5) + live G-step gradient re-resolution + fixed
+# ProjectionMLPCritic (explicit spherical features [u_x, u_q, u_x-u_q, u_x*u_q], learnable-scale cosine
+# projection head, 2-layer LayerNorm residual MLP, lr=2e-3) resolving the dead 2*ln(2) MLP-D bug.
+base: ../base/caarma_3p11.yaml
+name: vox1_full_crp_slerp_proj_mlp_d
+generator:
+  name: crp
+  params:
+    alpha: 1.0
+    topk: 4
+    max_factor: 4
+    bank_size: 10
+    source_policy: fresh_both
+    source_history_size: 4
+    fresh_start_epoch: 1
+    t: 0.5
+    interpolation: slerp
+    refresh_in_g_step: true
+critic:
+  name: projection_mlp_d
+  params:
+    hidden: 256
+    dropout: 0.1
+    lr: 2.0e-3
+    betas: [0.5, 0.999]
+    schedule: paired
+    reduction: mean
+    g_mode: fake_only
+    lambda_mode: dynamic
+    lambda_init: 0.05
+    lambda_floor: 1.0e-4
+    lambda_cap: 0.05
+    init_logit_scale: 4.0
+output:
+  title: vox1_full_crp_slerp_proj_mlp_d
+  save_top_k: 1

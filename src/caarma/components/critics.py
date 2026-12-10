@@ -247,3 +247,139 @@ class ReDimNetSpaceCritic(HubertMixupCritic):
     def ddp_ignore(self, prefix: str) -> list:
         return [f"{prefix}.teacher.{n}" for n, _ in self.teacher.named_parameters()] + \
                [f"{prefix}.teacher.{n}" for n, _ in self.teacher.named_buffers()]
+
+
+@dataclass(frozen=True)
+class ProjectionMLPParams:
+    hidden: int = 256
+    dropout: float = 0.1
+    lr: float = 2e-3                          # 10x higher than HuBERT's 2e-4 (scratch MLP, not 315M pretrained)
+    betas: Tuple[float, float] = (0.5, 0.999)
+    schedule: str = "paired"
+    pretrain_epochs: int = 15
+    pretrain_g_steps: int = 5
+    reduction: str = "mean"
+    g_mode: str = "fake_only"                 # fake_only (clean non-saturating GAN) | paired
+    lambda_mode: str = "dynamic"
+    lambda_init: float = 0.05
+    lambda_floor: float = 1e-4
+    lambda_cap: float = 0.05
+    lambda_fixed: float = 0.02
+    lambda_pretrain: float = 5e-4
+    init_logit_scale: float = 4.0
+
+    def check(self) -> None:
+        if self.hidden < 16 or not 0.0 <= self.dropout < 0.9:
+            raise ConfigError("critic/projection_mlp_d: hidden >= 16 and 0 <= dropout < 0.9")
+        if self.schedule not in ("paired", "source_state_machine"):
+            raise ConfigError("critic/projection_mlp_d: schedule must be paired or source_state_machine")
+        if self.reduction not in ("sum", "mean") or self.g_mode not in ("fake_only", "paired"):
+            raise ConfigError("critic/projection_mlp_d: invalid reduction or g_mode")
+        if self.lambda_mode not in ("dynamic", "fixed"):
+            raise ConfigError("critic/projection_mlp_d: lambda_mode must be dynamic or fixed")
+        if self.lr <= 0 or self.lambda_floor > self.lambda_cap or self.init_logit_scale <= 0:
+            raise ConfigError("critic/projection_mlp_d: invalid lr, lambda bounds, or init_logit_scale")
+
+
+@register("critic", "projection_mlp_d")
+class ProjectionMLPCritic(HubertMixupCritic):
+    """Fixed conditional Projection MLP discriminator (resolves the dead 2*ln(2) Projection-D bug).
+
+    Three root-cause fixes over the archived 3.028 ProjectionDiscriminator:
+      1. Replaces the single spectral-norm linear bottleneck + 1/sqrt(128) projection squashing
+         (which capped projection logits at ~0.04 on unit vectors) with a 2-layer LayerNorm residual MLP
+         over explicit spherical relation features [u_x, u_q, u_x - u_q, u_x * u_q] plus a learnable-scale
+         cosine projection head.
+      2. Uses a proper scratch-MLP learning rate (default 2e-3 instead of HuBERT's 2e-4).
+      3. Logs live real_correct / fake_correct / logit_gap diagnostics every D step so training health is visible.
+    """
+
+    Params = ProjectionMLPParams
+    requires_condition = True
+
+    def __init__(self, params: ProjectionMLPParams, embedding_dim: int = 192, **_):
+        RealismCritic.__init__(self)
+        self.p = params
+        d = int(embedding_dim)
+        h = int(params.hidden)
+        with torch.random.fork_rng(devices=[]):
+            self.embed_in = torch.nn.Sequential(
+                torch.nn.Linear(d * 4, h),
+                torch.nn.LayerNorm(h),
+                torch.nn.LeakyReLU(0.2),
+            )
+            self.res_block = torch.nn.Sequential(
+                torch.nn.Linear(h, h),
+                torch.nn.LayerNorm(h),
+                torch.nn.LeakyReLU(0.2),
+                torch.nn.Dropout(params.dropout),
+                torch.nn.Linear(h, h),
+                torch.nn.LayerNorm(h),
+            )
+            self.head = torch.nn.Linear(h, 1)
+            self.cond_proj = torch.nn.Sequential(
+                torch.nn.Linear(d, h),
+                torch.nn.LayerNorm(h),
+                torch.nn.LeakyReLU(0.2),
+                torch.nn.Linear(h, h),
+            )
+            self.logit_scale = torch.nn.Parameter(torch.tensor(float(params.init_logit_scale)))
+        self.lambda_adv = float(params.lambda_init)
+        self._conditions: tuple[torch.Tensor, torch.Tensor] | None = None
+        self._stats: dict[str, float] | None = None
+
+    def set_conditions(self, real_cond: torch.Tensor, fake_cond: torch.Tensor) -> None:
+        self._conditions = (real_cond.detach(), fake_cond.detach())
+
+    def stats(self):
+        return self._stats
+
+    def _score(self, emb: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+        ux = _unit(emb.float())
+        uq = _unit(cond.float())
+        feats = torch.cat([ux, uq, ux - uq, ux * uq], dim=1)
+        h0 = self.embed_in(feats)
+        phi = F.leaky_relu(h0 + self.res_block(h0), 0.2)
+        psi = self.cond_proj(uq)
+        scale = self.logit_scale.float().clamp(0.5, 20.0)
+        proj = scale * (_unit(phi) * _unit(psi)).sum(dim=1, keepdim=True)
+        return self.head(phi) + proj
+
+    def _get_conditions(self, real: torch.Tensor, fake: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self._conditions is None:
+            return real.detach(), fake.detach()
+        return self._conditions
+
+    def d_loss(self, real: torch.Tensor, fake: torch.Tensor) -> torch.Tensor:
+        real_c, fake_c = self._get_conditions(real, fake)
+        with torch.autocast(device_type=real.device.type, enabled=False):
+            real_preds = self._score(real.detach(), real_c)
+            fake_preds = self._score(fake.detach(), fake_c)
+            loss_r = F.binary_cross_entropy_with_logits(real_preds, torch.ones_like(real_preds))
+            loss_f = F.binary_cross_entropy_with_logits(fake_preds, torch.zeros_like(fake_preds))
+            loss = self._reduce(loss_r, loss_f)
+        self._stats = {
+            "real_correct": float((real_preds.detach() > 0).float().mean()),
+            "fake_correct": float((fake_preds.detach() < 0).float().mean()),
+            "logit_gap": float((real_preds.detach().mean() - fake_preds.detach().mean()).item()),
+            "logit_scale": float(self.logit_scale.detach().clamp(0.5, 20.0).item()),
+        }
+        return loss
+
+    def g_loss(self, real: torch.Tensor, fake: torch.Tensor) -> torch.Tensor:
+        real_c, fake_c = self._get_conditions(real, fake)
+        with torch.autocast(device_type=real.device.type, enabled=False):
+            fake_preds = self._score(fake, fake_c)
+            loss_f = F.binary_cross_entropy_with_logits(fake_preds, torch.ones_like(fake_preds))
+            if self.p.g_mode == "fake_only":
+                return loss_f
+            real_preds = self._score(real, real_c)
+            loss_r = F.binary_cross_entropy_with_logits(real_preds, torch.zeros_like(real_preds))
+            return self._reduce(loss_f, loss_r)
+
+    def optimizer(self, weight_decay: float) -> torch.optim.Optimizer:
+        return torch.optim.AdamW(self.parameters(), lr=self.p.lr, weight_decay=weight_decay,
+                                 betas=tuple(self.p.betas))
+
+    def ddp_ignore(self, prefix: str) -> list:
+        return []

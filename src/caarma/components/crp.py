@@ -35,12 +35,16 @@ class CRPParams:
     source_history_size: int = 4
     fresh_start_epoch: int = 1
     t: float = 0.5                     # interpolation point between the parents
+    interpolation: str = "lerp"        # lerp | slerp (3.028 run uses slerp)
+    refresh_in_g_step: bool = False    # true: re-resolve plan on live grad-carrying embeddings during G step
 
     def check(self) -> None:
         if self.alpha <= 0 or self.topk < 1 or self.max_factor < 1 or self.bank_size < 1:
             raise ConfigError("generator/crp: alpha > 0, topk >= 1, max_factor >= 1, bank_size >= 1")
         if self.source_policy not in ("fresh_both", "legacy"):
             raise ConfigError("generator/crp: source_policy must be fresh_both or legacy")
+        if self.interpolation not in ("lerp", "slerp"):
+            raise ConfigError("generator/crp: interpolation must be lerp or slerp")
 
 
 @register("generator", "crp")
@@ -89,10 +93,22 @@ class CRPGenerator(SyntheticGenerator):
         self.cache, self.paths = None, None
         return stats
 
+    def _mix_rows(self, plan, x):
+        from tools.fresh_crp_state import lerp, slerp
+        mixer = slerp if self.p.interpolation == "slerp" else lerp
+        synthetic = []
+        for item in plan:
+            if frozenset((item.left.speaker, item.right.speaker)) != item.key or len(item.key) != 2:
+                raise RuntimeError("synthetic parent identity mismatch")
+            left, right = self.state.resolve_source(item.left, x), self.state.resolve_source(item.right, x)
+            if left is None or right is None:
+                raise RuntimeError("selected CRP source disappeared")
+            synthetic.append(mixer(left, right, t=self.p.t))
+        return torch.stack(synthetic)
+
     # ---------------------------------------------------------------- sampling
     def _plan(self, x, labels, class_weights):
         from helper.mixup_avg import mixup_data_euc_avg
-        from tools.fresh_crp_state import lerp
         state = self.state
         ids = labels.detach().cpu().tolist()
         paths = state.normalise_source_ids(self.paths, len(ids), required=True)
@@ -114,19 +130,12 @@ class CRPGenerator(SyntheticGenerator):
             synthetic, targets, weights = mixup_data_euc_avg(x, class_weights, labels)
             return dict(x=x, labels=labels, paths=paths, plan=[], bootstrap=True,
                         synthetic=synthetic, targets=targets, weights=weights)
-        synthetic = []
-        for item in plan:
-            if frozenset((item.left.speaker, item.right.speaker)) != item.key or len(item.key) != 2:
-                raise RuntimeError("synthetic parent identity mismatch")
-            left, right = state.resolve_source(item.left, x), state.resolve_source(item.right, x)
-            if left is None or right is None:
-                raise RuntimeError("selected CRP source disappeared")
-            synthetic.append(lerp(left, right, t=self.p.t))
+        synthetic = self._mix_rows(plan, x)
         columns = sorted({item.col for item in plan})
         remap = {col: i for i, col in enumerate(columns)}
         targets = torch.tensor([remap[item.col] for item in plan], device=x.device)
         return dict(x=x, labels=labels, paths=paths, plan=plan, bootstrap=False,
-                    synthetic=torch.stack(synthetic), columns=columns, targets=targets)
+                    synthetic=synthetic, columns=columns, targets=targets)
 
     def generate(self, embeddings, labels, class_weights):
         if self.paths is None:
@@ -135,6 +144,8 @@ class CRPGenerator(SyntheticGenerator):
             self.cache = self._plan(embeddings, labels, class_weights)
         elif not torch.equal(self.cache["labels"], labels):
             raise RuntimeError("CRP plan crossed a physical batch")
+        elif self.p.refresh_in_g_step and torch.is_grad_enabled() and not self.cache["bootstrap"]:
+            self.cache["synthetic"] = self._mix_rows(self.cache["plan"], embeddings)
         self.cache["x"] = embeddings            # bank the latest view of the real batch
         weights = self.cache["weights"] if self.cache["bootstrap"] else self.W_syn[:, self.cache["columns"]]
         return SyntheticBatch(embeddings=self.cache["synthetic"], labels=self.cache["targets"], class_weights=weights)

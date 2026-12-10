@@ -35,6 +35,7 @@ from pytorch_lightning.strategies import DDPStrategy
 
 import caarma.components  # noqa: F401  (registers implementations)
 from caarma.config import ExperimentConfig, load_config, run_hash, run_id, to_dict
+from caarma.distributed import DeferredBucketAllReduce
 from caarma.registry import ConfigError, build
 from caarma.slurm import is_single_task_slurm_ddp
 
@@ -127,6 +128,11 @@ class CaarmaTask(LightningModule):
             self.untoggle_optimizer(opt_d)
             return None
         opt_d.zero_grad()
+        if getattr(self.critic, "requires_condition", False):
+            self.critic.set_conditions(
+                self.loss.W[:, label].detach().t(),
+                synthetic.class_weights[:, synthetic.labels].detach().t(),
+            )
         d_loss = self.critic.d_loss(embedding, synthetic.embeddings)
         self.manual_backward(d_loss)
         lr = self._lr(self.critic.p.lr, self.discriminator_update_count, 0)
@@ -172,6 +178,11 @@ class CaarmaTask(LightningModule):
                 for key, value in gen_metrics.items():
                     self.log(f"generator_{key}", float(value), sync_dist=False)
             if self.critic.active:
+                if getattr(self.critic, "requires_condition", False):
+                    self.critic.set_conditions(
+                        self.loss.W[:, label].detach().t(),
+                        critic_view.class_weights[:, critic_view.labels].detach().t(),
+                    )
                 g_loss = self.critic.g_loss(embedding, critic_view.embeddings)
                 lambda_adv = self.critic.adversarial_weight(self.current_epoch, real_loss, g_loss)
                 total = total + lambda_adv * g_loss
@@ -612,9 +623,16 @@ def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smok
         from lightning_fabric.plugins.environments import LightningEnvironment
 
         plugins = [LightningEnvironment()]
+    strategy = "auto"
+    if c.devices * c.num_nodes > 1:
+        sync_bn_reducer = DeferredBucketAllReduce() if c.sync_batchnorm else None
+        strategy = DDPStrategy(
+            find_unused_parameters=True, gradient_as_bucket_view=True, static_graph=False,
+            ddp_comm_state=sync_bn_reducer,
+            ddp_comm_hook=DeferredBucketAllReduce.reduce if sync_bn_reducer is not None else None,
+        )
     trainer = Trainer(
-        strategy=DDPStrategy(find_unused_parameters=True, gradient_as_bucket_view=True, static_graph=False)
-        if c.devices * c.num_nodes > 1 else "auto",
+        strategy=strategy,
         plugins=plugins,
         accelerator="gpu", devices=c.devices, num_nodes=c.num_nodes, max_epochs=config.optim.epochs,
         logger=False, num_sanity_val_steps=0, sync_batchnorm=c.sync_batchnorm, precision=c.precision,
