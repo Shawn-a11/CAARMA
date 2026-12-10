@@ -180,6 +180,12 @@ class CaarmaTask(LightningModule):
             if gen_metrics:
                 for key, value in gen_metrics.items():
                     self.log(f"generator_{key}", float(value), sync_dist=False)
+                if getattr(self.generator, "_epoch_metrics_count", 0) == 1 and self.trainer.is_global_zero:
+                    print(
+                        "PREPOOL_DIAG "
+                        + json.dumps({"epoch": int(self.current_epoch), "step": int(self.global_step), **gen_metrics}),
+                        flush=True,
+                    )
         elif shared:
             if self.config.synthetic.decoupled_real_softmax:
                 real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic, decouple_real=True)

@@ -122,6 +122,7 @@ class SessionShiftDiffusionParams:
     sample_steps: int = 8
     shift_scale: float = 1.0
     ramp_epochs: int = 2
+    ramp_start_scale: float = 0.2
     apply_prob: float = 1.0
     max_norm_std: float = 3.0
     invariance_weight: float = 0.1
@@ -141,6 +142,8 @@ class SessionShiftDiffusionParams:
             raise ConfigError("generator/session_shift_diffusion: invalid CFM training hyperparameters")
         if self.sample_steps < 1 or self.shift_scale < 0 or self.ramp_epochs < 0:
             raise ConfigError("generator/session_shift_diffusion: invalid sampling hyperparameters")
+        if not 0.0 <= self.ramp_start_scale <= 1.0:
+            raise ConfigError("generator/session_shift_diffusion: ramp_start_scale must lie in [0, 1]")
         if not 0.0 < self.apply_prob <= 1.0:
             raise ConfigError("generator/session_shift_diffusion: apply_prob must lie in (0, 1]")
         if self.max_norm_std <= 0 or self.invariance_weight < 0:
@@ -197,7 +200,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
         if self.p.ramp_epochs <= 0:
             return float(self.p.shift_scale)
         progress = max(0, self._current_epoch - self.fit_epoch)
-        frac = min(1.0, 0.5 + 0.5 * (float(progress) / float(self.p.ramp_epochs)))
+        start = float(self.p.ramp_start_scale)
+        frac = min(1.0, start + (1.0 - start) * (float(progress) / float(self.p.ramp_epochs)))
         return float(self.p.shift_scale) * frac
 
     def _build_session_pairs(
@@ -269,6 +273,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
         src = torch.cat(src_list, dim=0)
         deltas = torch.cat(delta_list, dim=0)
+        feat_norm_mean = float(src.norm(dim=1).mean().item())
+        real_shift_norm_mean = float(deltas.norm(dim=1).mean().item())
         stats = {
             "layer_idx": self.layer_idx,
             "mid_dim": int(s_cpu.shape[1]),
@@ -280,8 +286,10 @@ class SessionShiftDiffusion(SyntheticGenerator):
             "var_between_speaker": round(var_between_spk, 6),
             "session_to_within_ratio": round(var_between_vid / max(var_within_vid, 1e-8), 4),
             "session_to_speaker_ratio": round(var_between_vid / max(var_between_spk, 1e-8), 4),
-            "real_shift_norm_mean": round(float(deltas.norm(dim=1).mean().item()), 4),
+            "feat_norm_mean": round(feat_norm_mean, 4),
+            "real_shift_norm_mean": round(real_shift_norm_mean, 4),
             "real_shift_norm_std": round(float(deltas.norm(dim=1).std().item()), 4),
+            "real_shift_to_feat_norm_ratio": round(real_shift_norm_mean / max(feat_norm_mean, 1e-8), 4),
         }
         return src, deltas, stats
 
@@ -505,7 +513,11 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 mask = (torch.rand(bsz, 1, device=device) < self.p.apply_prob).float()
                 delta = delta * mask
 
-            self._last_metrics["shift_norm"] = float(delta.norm(dim=1).mean().item())
+            shift_norm = float(delta.norm(dim=1).mean().item())
+            feat_norm = float(mid_frames.detach().float().norm(dim=-1).mean().item())
+            self._last_metrics["shift_norm"] = shift_norm
+            self._last_metrics["feat_norm"] = feat_norm
+            self._last_metrics["shift_to_feat_ratio"] = shift_norm / max(feat_norm, 1e-8)
             self._last_metrics["shift_scale_eff"] = float(scale)
             return delta.detach()
 

@@ -26,6 +26,7 @@ generator:
     sample_steps: 8
     shift_scale: 1.0
     ramp_epochs: 2
+    ramp_start_scale: 0.2
     apply_prob: 1.0
     max_norm_std: 3.0
     invariance_weight: 0.1

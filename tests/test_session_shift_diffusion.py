@@ -137,7 +137,7 @@ class SessionShiftRuntimeTest(unittest.TestCase):
             gen2.restore_checkpoint_state(ckpt_st, torch.device("cpu"))
             gen2.on_epoch_start(16, torch.empty(1))
 
-            # Sample mid-layer shift and check shape + finiteness + invariance loss
+            # Sample mid-layer shift and check shape + finiteness + invariance loss + ramp schedule
             mid_frames = torch.randn(6, 20, dim)
             delta = gen2.make_mid_shift(mid_frames)
             self.assertIsNotNone(delta)
@@ -145,6 +145,20 @@ class SessionShiftRuntimeTest(unittest.TestCase):
             self.assertEqual(tuple(delta.shape), (6, dim))
             self.assertTrue(torch.isfinite(delta).all())
             self.assertFalse(delta.requires_grad)
+            self.assertIn("real_shift_to_feat_norm_ratio", record)
+            self.assertIn("shift_to_feat_ratio", gen2.batch_metrics() or {})
+
+            # Verify linear warmup schedule (0.2 -> 0.6 -> 1.0 over ramp_epochs=2)
+            ramp_gen = SessionShiftDiffusion(
+                SessionShiftDiffusionParams(shift_scale=1.0, ramp_epochs=2, ramp_start_scale=0.2, fit_epoch=16),
+                mid_dim=dim,
+            )
+            ramp_gen.on_epoch_start(16, torch.empty(1))
+            self.assertAlmostEqual(ramp_gen._effective_scale(), 0.2, places=6)
+            ramp_gen.on_epoch_start(17, torch.empty(1))
+            self.assertAlmostEqual(ramp_gen._effective_scale(), 0.6, places=6)
+            ramp_gen.on_epoch_start(18, torch.empty(1))
+            self.assertAlmostEqual(ramp_gen._effective_scale(), 1.0, places=6)
 
             clean_e = torch.randn(6, 16, requires_grad=True)
             shift_e = torch.randn(6, 16, requires_grad=True)

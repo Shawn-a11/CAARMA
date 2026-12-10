@@ -475,6 +475,7 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
     sample_steps: StrictIntVal = 8
     shift_scale: StrictFloatVal = 1.0
     ramp_epochs: StrictIntVal = 2
+    ramp_start_scale: StrictFloatVal = 0.2
     apply_prob: StrictFloatVal = 1.0
     max_norm_std: StrictFloatVal = 3.0
     invariance_weight: StrictFloatVal = 0.1
@@ -492,6 +493,8 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "invalid CFM training hyperparameters")
         if self.sample_steps < 1 or self.shift_scale < 0 or self.ramp_epochs < 0:
             raise ValueError(where + "invalid sampling hyperparameters")
+        if not 0.0 <= self.ramp_start_scale <= 1.0:
+            raise ValueError(where + "ramp_start_scale must lie in [0, 1]")
         if not 0.0 < self.apply_prob <= 1.0:
             raise ValueError(where + "apply_prob must lie in (0, 1]")
         if self.max_norm_std <= 0 or self.invariance_weight < 0:

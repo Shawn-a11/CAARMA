@@ -78,12 +78,36 @@ class MFAConformer(SpeakerEncoder):
         xs, prefix_out, chunk_masks, pos_emb, mask_pad = self._run_prefix(features, layer_idx)
         delta = shift_fn(xs)
 
-        def _finish(all_outs: list[torch.Tensor]) -> torch.Tensor:
+        def _apply_bn_clean_stats(bn_mod: torch.nn.Module, pooled: torch.Tensor, bsz: int) -> torch.Tensor:
+            """Update BatchNorm running stats using only the clean half while keeping full grads on both halves."""
+            if not bn_mod.training:
+                return bn_mod(pooled)
+            clean_out = bn_mod(pooled[:bsz])
+            saved = []
+            for sub in bn_mod.modules():
+                if isinstance(sub, torch.nn.modules.batchnorm._BatchNorm) and sub.track_running_stats:
+                    saved.append((
+                        sub,
+                        sub.running_mean.clone(),
+                        sub.running_var.clone(),
+                        sub.num_batches_tracked.clone(),
+                    ))
+            shifted_out = bn_mod(pooled[bsz:])
+            for sub, rm, rv, nbt in saved:
+                sub.running_mean.copy_(rm)
+                sub.running_var.copy_(rv)
+                sub.num_batches_tracked.copy_(nbt)
+            return torch.cat([clean_out, shifted_out], dim=0)
+
+        def _finish(all_outs: list[torch.Tensor], split_bn_bsz: Optional[int] = None) -> torch.Tensor:
             cat = torch.cat(all_outs, dim=-1)
             if conf.normalize_before:
                 cat = conf.after_norm(cat)
             pooled = self.net.pooling(cat.permute(0, 2, 1))
-            normed = self.net.bn(pooled)
+            if split_bn_bsz is not None:
+                normed = _apply_bn_clean_stats(self.net.bn, pooled, split_bn_bsz)
+            else:
+                normed = self.net.bn(pooled)
             return self.net.fc(normed.permute(0, 2, 1)).squeeze(1)
 
         if delta is None:
@@ -109,8 +133,8 @@ class MFAConformer(SpeakerEncoder):
         for layer in conf.encoders[layer_idx + 1:]:
             cur, cm2, _ = layer(cur, cm2, pos_emb, mp2)
             all_outs.append(cur)
-        both = _finish(all_outs)
         bsz = xs.shape[0]
+        both = _finish(all_outs, split_bn_bsz=bsz)
         return both[:bsz], both[bsz:]
 
 
