@@ -297,9 +297,15 @@ class CaarmaTask(LightningModule):
                     summaries, labels, video_ids = self._gather_training_mid_summaries(self.generator.layer_idx)
                     self._fit_prepool_generator(summaries, labels, video_ids)
                 if (need_gen and not getattr(self.generator, "pre_pooling", False)) or need_struct:
-                    units, labels, directions = self._gather_training_embeddings()
+                    need_vids = bool(need_gen and getattr(self.generator, "needs_video_ids", False))
+                    units, labels, directions, video_ids = self._gather_training_embeddings(
+                        include_video_ids=need_vids
+                    )
                     if need_gen and not getattr(self.generator, "pre_pooling", False):
-                        self._fit_one_component("generator", self.generator, units, labels, directions)
+                        if need_vids:
+                            self._fit_video_cluster_generator(units, labels, video_ids, directions)
+                        else:
+                            self._fit_one_component("generator", self.generator, units, labels, directions)
                     if need_struct:
                         self._fit_one_component("structure", self.structure, units, labels, directions)
             finally:
@@ -365,38 +371,66 @@ class CaarmaTask(LightningModule):
                 dist.broadcast(state[key], 0)
         self.generator.load_state(state)
 
-    def _embed_training_set(self):
+    def _embed_training_set(self, include_video_ids: bool = False):
+        from caarma.components.session_shift_diffusion import extract_video_hash
+
         loader = self.data_component.embedding_loader(self.config.data, self.trainer.world_size, self.global_rank)
         modes = (self.features.training, self.encoder.training)
         self.features.eval()
         self.encoder.eval()
-        vectors, labels = [], []
+        vectors, labels, video_ids = [], [], []
         use_cuda_amp = self.device.type == "cuda"
         with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_cuda_amp):
             for batch in loader:
                 vectors.append(self.encoder(self.features(batch["waveform"].to(self.device, non_blocking=True))).float())
                 labels.append(torch.as_tensor(batch["mapped_id"]).to(self.device))
+                if include_video_ids:
+                    v_hashes = [extract_video_hash(p) for p in batch["path"]]
+                    video_ids.append(torch.tensor(v_hashes, dtype=torch.long, device=self.device))
         self.features.train(modes[0])
         self.encoder.train(modes[1])
         vectors, labels = torch.cat(vectors), torch.cat(labels).long()
+        v_cat = torch.cat(video_ids).long() if include_video_ids else None
         if not torch.isfinite(vectors).all():
             raise RuntimeError("non-finite training embeddings")
-        return torch.nn.functional.normalize(vectors, dim=1), labels
+        return torch.nn.functional.normalize(vectors, dim=1), labels, v_cat
 
-    def _gather_training_embeddings(self):
-        units, labels = self._embed_training_set()
+    def _gather_training_embeddings(self, include_video_ids: bool = False):
+        units, labels, video_ids = self._embed_training_set(include_video_ids=include_video_ids)
         directions = torch.nn.functional.normalize(self.loss.W.detach().float().t(), dim=1)
         distributed = dist.is_available() and dist.is_initialized()
         if distributed:
-            for name in ("units", "labels"):
-                local = (units if name == "units" else labels).contiguous()
-                parts = [torch.empty_like(local) for _ in range(dist.get_world_size())]
-                dist.all_gather(parts, local)
-                if name == "units":
-                    units = torch.cat(parts)
-                else:
-                    labels = torch.cat(parts)
-        return units, labels, directions
+            tensors = [units, labels] + ([video_ids] if include_video_ids and video_ids is not None else [])
+            gathered = []
+            for local in tensors:
+                local_c = local.contiguous()
+                parts = [torch.empty_like(local_c) for _ in range(dist.get_world_size())]
+                dist.all_gather(parts, local_c)
+                gathered.append(torch.cat(parts))
+            units, labels = gathered[0], gathered[1]
+            if include_video_ids and len(gathered) == 3:
+                video_ids = gathered[2]
+        return units, labels, directions, video_ids
+
+    def _fit_video_cluster_generator(self, units, labels, video_ids, directions):
+        start = time.time()
+        distributed = dist.is_available() and dist.is_initialized()
+        if self.trainer.is_global_zero:
+            state, record = self.generator.fit_clusters(units, labels, video_ids, directions)
+            record.update({"epoch": self.current_epoch, "rows": int(len(units)),
+                           "seconds": round(time.time() - start, 1)})
+            print("GENERATOR_FIT " + json.dumps(record), flush=True)
+            if self.run_dir is not None:
+                (Path(self.run_dir) / f"generator_fit_epoch{self.current_epoch:02d}.json").write_text(
+                    json.dumps(record)
+                )
+        else:
+            state = self.generator.empty_state(directions.shape[1], directions.shape[0], self.device)
+        if distributed:
+            for key in sorted(state):
+                state[key] = state[key].to(self.device).contiguous()
+                dist.broadcast(state[key], 0)
+        self.generator.load_state(state)
 
     def _fit_one_component(self, slot_name: str, component, units, labels, directions):
         start = time.time()

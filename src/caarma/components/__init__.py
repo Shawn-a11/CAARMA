@@ -12,4 +12,5 @@ from caarma.components import (  # noqa: F401
     losses,
     session_shift_diffusion,
     structure,
+    synthetic_cluster_flow,
 )

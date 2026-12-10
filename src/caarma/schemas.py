@@ -509,9 +509,64 @@ class IdentityDiffusionSlot(_SlotEntry):
     params: IdentityDiffusionParamsSchema = Field(default_factory=IdentityDiffusionParamsSchema)
 
 
+class SyntheticClusterFlowParamsSchema(_StrictModel):
+    fit_epoch: StrictIntVal = 16
+    refit_every_epochs: StrictIntVal = 5
+    bank_size: StrictIntVal = 2000
+    max_draws: StrictIntVal = 25
+    classes_per_batch: StrictIntVal = 25
+    neg_classes_per_batch: StrictIntVal = 0
+    sessions_per_class: StrictIntVal = 2
+    subspace_dim: StrictIntVal = 32
+    subspace_residual: Literal["isotropic", "anisotropic"] = "anisotropic"
+    active_var_cutoff: StrictFloatVal = 0.99
+    spectrum_alpha: StrictFloatVal = 0.7
+    nearest_band: tuple[StrictFloatVal, StrictFloatVal] = (0.05, 0.95)
+    mutual_crowding: Literal["real_high", "none"] = "real_high"
+    session_mode: Literal["cfm", "gaussian", "real_bank"] = "cfm"
+    hidden: StrictIntVal = 384
+    cfm_steps: StrictIntVal = 1200
+    cfm_batch: StrictIntVal = 1024
+    cfm_lr: StrictFloatVal = 1.0e-3
+    sample_steps: StrictIntVal = 8
+    session_scale: StrictFloatVal = 1.0
+    within_scale: StrictFloatVal = 0.7
+    max_angle_rad: StrictFloatVal = 1.25
+    borrow_gradient: StrictBoolVal = True
+    min_videos_per_speaker: StrictIntVal = 2
+    real_bank_size: StrictIntVal = 4096
+    seed: StrictIntVal = 42
+
+    @model_validator(mode="after")
+    def _check(self) -> SyntheticClusterFlowParamsSchema:
+        where = "generator/synthetic_cluster_flow: "
+        if self.fit_epoch < 0 or self.refit_every_epochs < 0:
+            raise ValueError(where + "fit_epoch and refit_every_epochs must be >= 0")
+        if self.bank_size < 4 or self.max_draws < 1 or self.classes_per_batch < 2 or self.sessions_per_class < 1:
+            raise ValueError(where + "invalid bank/batch/session sizes")
+        if self.neg_classes_per_batch < 0 or self.subspace_dim < 1:
+            raise ValueError(where + "neg_classes_per_batch >= 0 and subspace_dim >= 1")
+        if not 0.0 < self.active_var_cutoff <= 1.0 or not 0.0 < self.spectrum_alpha <= 2.0:
+            raise ValueError(where + "invalid active_var_cutoff or spectrum_alpha")
+        if not 0.0 <= self.nearest_band[0] < self.nearest_band[1] <= 1.0:
+            raise ValueError(where + "nearest_band must satisfy 0 <= low < high <= 1")
+        if self.hidden < 16 or self.cfm_steps < 1 or self.cfm_batch < 4 or self.cfm_lr <= 0:
+            raise ValueError(where + "invalid CFM hyperparameters")
+        if self.sample_steps < 1 or self.session_scale < 0 or self.within_scale < 0 or self.max_angle_rad <= 0:
+            raise ValueError(where + "invalid sampling scales")
+        if self.min_videos_per_speaker < 2 or self.real_bank_size < 16:
+            raise ValueError(where + "min_videos_per_speaker >= 2 and real_bank_size >= 16")
+        return self
+
+
 class SessionShiftDiffusionSlot(_SlotEntry):
     name: Literal["session_shift_diffusion"] = "session_shift_diffusion"
     params: SessionShiftDiffusionParamsSchema = Field(default_factory=SessionShiftDiffusionParamsSchema)
+
+
+class SyntheticClusterFlowSlot(_SlotEntry):
+    name: Literal["synthetic_cluster_flow"] = "synthetic_cluster_flow"
+    params: SyntheticClusterFlowParamsSchema = Field(default_factory=SyntheticClusterFlowParamsSchema)
 
 
 class NoCriticSlot(_SlotEntry):
@@ -562,6 +617,7 @@ GeneratorSlotSpec = Annotated[
         RepulsorDiffusionSlot,
         IdentityDiffusionSlot,
         SessionShiftDiffusionSlot,
+        SyntheticClusterFlowSlot,
     ],
     Field(discriminator="name"),
 ]
@@ -594,6 +650,7 @@ KNOWN_COMPONENTS: dict[str, tuple[str, ...]] = {
         "none",
         "repulsor_diffusion",
         "session_shift_diffusion",
+        "synthetic_cluster_flow",
     ),
     "critic": ("hubert_mixup_d", "none", "projection_mlp_d", "redimnet_space"),
     "structure": ("center_loss", "none", "pacmap"),

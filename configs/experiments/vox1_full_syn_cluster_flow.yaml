@@ -1,0 +1,55 @@
+# Layer-2 Synthetic Speaker Multi-Session Cluster Flow (Full 1,211-speaker VoxCeleb1).
+# Combines:
+#   - Layer 1 (Identity Manifold Fidelity): Active-Spectrum Tempered Subspace-32 placement + Goldilocks annulus
+#   - Layer 2 (Multi-Video Cross-Session Realism): Riemannian Conditional OT-Flow Matching trained on exact
+#     per-video cross-session tangents tau_sess = log_{u_y}(u_{y,v}), spawning multi-video synthetic clusters
+#     with live encoder gradients via exact isometric Riemannian parallel transport.
+# Uses calibrated golden synthetic.weight=0.12 + decoupled_real_softmax=true.
+
+base: ../base/caarma_3p11.yaml
+name: vox1_full_syn_cluster_flow
+
+critic:
+  name: none
+
+structure:
+  name: none
+
+generator:
+  name: synthetic_cluster_flow
+  params:
+    fit_epoch: 16
+    refit_every_epochs: 5
+    bank_size: 2000
+    max_draws: 25
+    classes_per_batch: 25
+    neg_classes_per_batch: 0
+    sessions_per_class: 2
+    subspace_dim: 32
+    subspace_residual: anisotropic
+    active_var_cutoff: 0.99
+    spectrum_alpha: 0.7
+    nearest_band: [0.05, 0.95]
+    mutual_crowding: real_high
+    session_mode: cfm
+    hidden: 384
+    cfm_steps: 1200
+    cfm_batch: 1024
+    cfm_lr: 1.0e-3
+    sample_steps: 8
+    session_scale: 1.0
+    within_scale: 0.7
+    max_angle_rad: 1.25
+    borrow_gradient: true
+    min_videos_per_speaker: 2
+    real_bank_size: 4096
+    seed: 42
+
+synthetic:
+  weight: 0.12
+  shared_softmax: true
+  shared_start_epoch: 16
+  decoupled_real_softmax: true
+
+output:
+  title: vox1_full_syn_cluster_flow
