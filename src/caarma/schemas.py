@@ -482,6 +482,9 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
     min_videos_per_speaker: StrictIntVal = 2
     max_pairs_per_speaker: StrictIntVal = 64
     real_bank_size: StrictIntVal = 4096
+    virtual_speakers: StrictBoolVal = False
+    sessions_per_virtual: StrictIntVal = 2
+    slerp_range: tuple[StrictFloatVal, StrictFloatVal] = (0.3, 0.7)
     seed: StrictIntVal = 42
 
     @model_validator(mode="after")
@@ -501,6 +504,10 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "max_norm_std > 0 and invariance_weight >= 0")
         if self.min_videos_per_speaker < 2 or self.max_pairs_per_speaker < 1 or self.real_bank_size < 16:
             raise ValueError(where + "invalid pair/bank parameters")
+        if self.sessions_per_virtual < 2:
+            raise ValueError(where + "sessions_per_virtual must be >= 2")
+        if not 0.0 < self.slerp_range[0] <= self.slerp_range[1] < 1.0:
+            raise ValueError(where + "slerp_range must satisfy 0 < low <= high < 1")
         return self
 
 

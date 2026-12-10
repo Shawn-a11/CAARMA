@@ -171,9 +171,15 @@ class CaarmaTask(LightningModule):
                   and self.current_epoch >= self.config.synthetic.shared_start_epoch)
         syn_loss = None
         if pre_pooling and shifted_embedding is not None:
-            syn_loss, _ = self.loss.real(shifted_embedding, label)
-            inv_loss = self.generator.invariance_loss(embedding, shifted_embedding)
-            total = total + self.synthetic_weight * syn_loss + inv_loss
+            if getattr(self.generator, "virtual_speakers", False):
+                virt_batch, inv_loss = self.generator.build_virtual_batch(shifted_embedding, self.loss.W)
+                decouple = bool(self.config.synthetic.decoupled_real_softmax)
+                real_loss, syn_loss, acc = self.loss.shared(embedding, label, virt_batch, decouple_real=decouple)
+                total = real_loss + self.synthetic_weight * syn_loss + inv_loss
+            else:
+                syn_loss, _ = self.loss.real(shifted_embedding, label)
+                inv_loss = self.generator.invariance_loss(embedding, shifted_embedding)
+                total = total + self.synthetic_weight * syn_loss + inv_loss
             self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
             self.log("invariance_loss", inv_loss, prog_bar=False, sync_dist=False)
             gen_metrics = self.generator.batch_metrics() if hasattr(self.generator, "batch_metrics") else None
@@ -460,7 +466,7 @@ class CaarmaTask(LightningModule):
         if (
             self.run_dir is not None
             and self.current_epoch == 15
-            and getattr(self.trainer, "enable_checkpointing", False)
+            and bool(getattr(self.trainer, "checkpoint_callbacks", ()))
         ):
             ckpt_dir = Path(self.run_dir) / "checkpoints"
             ckpt_dir.mkdir(parents=True, exist_ok=True)

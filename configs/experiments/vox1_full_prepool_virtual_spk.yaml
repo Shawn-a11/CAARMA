@@ -1,0 +1,51 @@
+# Layer-3 Pre-Pooling Multi-Session Acoustic Virtual Speakers (Full 1,211-speaker VoxCeleb1).
+# At Conformer block l=2 (D=256, BEFORE upper self-attention & Attentive Statistics Pooling):
+#   1. Strip temporal mean to isolate frame-level phonetic content C_t = H_t^(l) - s_utt.
+#   2. Synthesize K = B // M novel virtual speaker identities s_tilde_c via SLERP over distinct real speaker means.
+#   3. Sample M=2 distinct cross-video channel shifts delta_sess^(m) ~ p_phi(. | s_tilde_c) via Conditional OT-CFM.
+#   4. Pass H_tilde^(l, m) = C_t + s_tilde_c + alpha * delta_sess^(m) through blocks 3..5 + ASP + clean-stats BN + FC.
+#   5. Supervise via decoupled shared AM-Softmax (w=0.12, decoupled_real_softmax=true) + cross-session invariance.
+
+base: ../base/caarma_3p11.yaml
+name: vox1_full_prepool_virtual_spk
+
+critic:
+  name: none
+
+structure:
+  name: none
+
+generator:
+  name: session_shift_diffusion
+  params:
+    layer_idx: 2
+    mode: cfm
+    fit_epoch: 16
+    refit_every_epochs: 4
+    hidden: 512
+    cfm_steps: 1500
+    cfm_batch: 1024
+    cfm_lr: 1.0e-3
+    sample_steps: 8
+    shift_scale: 1.0
+    ramp_epochs: 2
+    ramp_start_scale: 0.2
+    apply_prob: 1.0
+    max_norm_std: 3.0
+    invariance_weight: 0.1
+    min_videos_per_speaker: 2
+    max_pairs_per_speaker: 64
+    real_bank_size: 4096
+    virtual_speakers: true
+    sessions_per_virtual: 2
+    slerp_range: [0.3, 0.7]
+    seed: 42
+
+synthetic:
+  weight: 0.12
+  shared_softmax: true
+  shared_start_epoch: 16
+  decoupled_real_softmax: true
+
+output:
+  title: vox1_full_prepool_virtual_spk

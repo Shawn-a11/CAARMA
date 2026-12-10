@@ -129,6 +129,9 @@ class SessionShiftDiffusionParams:
     min_videos_per_speaker: int = 2
     max_pairs_per_speaker: int = 64
     real_bank_size: int = 4096
+    virtual_speakers: bool = False
+    sessions_per_virtual: int = 2
+    slerp_range: tuple[float, float] = (0.3, 0.7)
     seed: int = 42
 
     def check(self) -> None:
@@ -150,6 +153,10 @@ class SessionShiftDiffusionParams:
             raise ConfigError("generator/session_shift_diffusion: max_norm_std > 0 and invariance_weight >= 0")
         if self.min_videos_per_speaker < 2 or self.max_pairs_per_speaker < 1 or self.real_bank_size < 16:
             raise ConfigError("generator/session_shift_diffusion: invalid pair/bank parameters")
+        if self.sessions_per_virtual < 2:
+            raise ConfigError("generator/session_shift_diffusion: sessions_per_virtual must be >= 2")
+        if not 0.0 < self.slerp_range[0] <= self.slerp_range[1] < 1.0:
+            raise ConfigError("generator/session_shift_diffusion: slerp_range must satisfy 0 < low <= high < 1")
 
 
 @register("generator", "session_shift_diffusion")
@@ -166,7 +173,9 @@ class SessionShiftDiffusion(SyntheticGenerator):
         self.mid_dim = int(mid_dim)
         self.layer_idx = int(params.layer_idx)
         self.fit_epoch = int(params.fit_epoch)
+        self.virtual_speakers = bool(params.virtual_speakers)
         self._current_epoch = 0
+        self._last_virt_meta: dict[str, torch.Tensor] | None = None
         # Keep CFM module + fitted buffers outside nn.Module parameters so opt_main stays identical
         # to B0 (preserving 100% of AdamW momentum on branch resume) and DDP has zero unused params.
         self._runtime: dict[str, object] = {
@@ -291,14 +300,14 @@ class SessionShiftDiffusion(SyntheticGenerator):
             "real_shift_norm_std": round(float(deltas.norm(dim=1).std().item()), 4),
             "real_shift_to_feat_norm_ratio": round(real_shift_norm_mean / max(feat_norm_mean, 1e-8), 4),
         }
-        return src, deltas, stats
+        return src, deltas, spk_means_t, stats
 
     def fit_sessions(
         self, summaries: torch.Tensor, labels: torch.Tensor, video_ids: torch.Tensor
     ) -> tuple[dict[str, torch.Tensor], dict]:
         """Fit conditional flow matching (or Gaussian / real bank) on rank 0."""
         device = summaries.device
-        src_all, delta_all, record = self._build_session_pairs(summaries, labels, video_ids)
+        src_all, delta_all, spk_means_t, record = self._build_session_pairs(summaries, labels, video_ids)
         dim = int(src_all.shape[1])
         self.mid_dim = dim
 
@@ -325,6 +334,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
             "s_std": s_std.detach().cpu(),
             "d_std": d_std.detach().cpu(),
         }
+        if self.p.virtual_speakers:
+            state["spk_means"] = spk_means_t.detach().cpu()
 
         if self.p.mode == "cfm":
             with torch.random.fork_rng(devices=[device.index] if device.type == "cuda" else []):
@@ -402,6 +413,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
             "s_std": torch.empty(d, device=device, dtype=torch.float32),
             "d_std": torch.empty(d, device=device, dtype=torch.float32),
         }
+        if self.p.virtual_speakers:
+            state["spk_means"] = torch.empty((int(num_speakers), d), device=device, dtype=torch.float32)
         if self.p.mode == "cfm":
             mlp = _CondFlowMLP(dim=d, hidden=self.p.hidden).to(device)
             for k, v in mlp.state_dict().items():
@@ -495,31 +508,120 @@ class SessionShiftDiffusion(SyntheticGenerator):
             return None
 
         with torch.no_grad():
-            s = mid_frames.detach().float().mean(dim=1)  # (B, D)
+            s_utt = mid_frames.detach().float().mean(dim=1)  # (B, D)
+            if self.p.virtual_speakers:
+                # Layer 3: Pre-Pooling Multi-Session Acoustic Virtual Speakers.
+                # Decompose H^(l) into frame-level dynamic content C_t = H_t - s_utt, synthesize
+                # K = B // M novel virtual identities via SLERP over distinct real speaker means,
+                # and add M distinct diffused cross-video channel shifts per virtual speaker.
+                m = int(self.p.sessions_per_virtual)
+                k_virt = max(1, bsz // m)
+                used = k_virt * m
+                spk_means = st["spk_means"]  # (N_spk, D)
+                n_spk = len(spk_means)
+                a_idx = torch.randint(0, n_spk, (k_virt,), device=device)
+                b_idx = (a_idx + torch.randint(1, max(2, n_spk), (k_virt,), device=device)) % n_spk
+                sa, sb = spk_means[a_idx], spk_means[b_idx]
+                ua, ub = F.normalize(sa, dim=-1), F.normalize(sb, dim=-1)
+                cos_ab = (ua * ub).sum(dim=-1, keepdim=True).clamp(-0.9999, 0.9999)
+                omega = torch.acos(cos_ab).clamp(min=1e-4)
+                t_low, t_high = self.p.slerp_range
+                t = t_low + (t_high - t_low) * torch.rand((k_virt, 1), device=device)
+                slerp_u = (torch.sin((1.0 - t) * omega) * ua + torch.sin(t * omega) * ub) / torch.sin(omega)
+                slerp_u = F.normalize(slerp_u, dim=-1)
+                target_norm = (1.0 - t) * sa.norm(dim=-1, keepdim=True) + t * sb.norm(dim=-1, keepdim=True)
+                s_virt_k = slerp_u * target_norm  # (K_virt, D)
+                s_virt = s_virt_k.repeat_interleave(m, dim=0)  # (used, D)
+                cond_s = s_virt
+                if used < bsz:
+                    pad_s = s_utt[used:]
+                    cond_s = torch.cat([s_virt, pad_s], dim=0)
+            else:
+                cond_s = s_utt
+
             if self.p.mode == "cfm":
                 mlp: _CondFlowMLP = self._runtime["cfm"]  # type: ignore[assignment]
-                s_norm = (s - st["s_mean"]) / st["s_std"]
-                delta = self._integrate_cfm(mlp, s_norm, st["d_std"], device)
+                s_norm = (cond_s - st["s_mean"]) / st["s_std"]
+                delta_sess = self._integrate_cfm(mlp, s_norm, st["d_std"], device)
             elif self.p.mode == "gaussian":
                 z = torch.randn(bsz, self.mid_dim, device=device, dtype=torch.float32)
-                delta = z @ st["cov_chol"].t()
+                delta_sess = z @ st["cov_chol"].t()
             else:
                 bank = st["real_bank"]
                 idx = torch.randint(0, len(bank), (bsz,), device=device)
-                delta = bank[idx]
+                delta_sess = bank[idx]
 
-            delta = delta * scale
+            delta_sess = delta_sess * scale
             if self.p.apply_prob < 1.0:
                 mask = (torch.rand(bsz, 1, device=device) < self.p.apply_prob).float()
-                delta = delta * mask
+                delta_sess = delta_sess * mask
 
-            shift_norm = float(delta.norm(dim=1).mean().item())
+            if self.p.virtual_speakers:
+                # H_tilde = (H - s_utt) + s_virt + delta_sess = H + (s_virt - s_utt + delta_sess)
+                m = int(self.p.sessions_per_virtual)
+                k_virt = max(1, bsz // m)
+                used = k_virt * m
+                id_shift = torch.zeros_like(s_utt)
+                id_shift[:used] = cond_s[:used] - s_utt[:used]
+                total_delta = id_shift + delta_sess
+                self._last_virt_meta = {
+                    "k_virt": torch.tensor(k_virt, device=device),
+                    "used": torch.tensor(used, device=device),
+                    "m": torch.tensor(m, device=device),
+                }
+            else:
+                total_delta = delta_sess
+                self._last_virt_meta = None
+
+            shift_norm = float(delta_sess.norm(dim=1).mean().item())
             feat_norm = float(mid_frames.detach().float().norm(dim=-1).mean().item())
             self._last_metrics["shift_norm"] = shift_norm
             self._last_metrics["feat_norm"] = feat_norm
             self._last_metrics["shift_to_feat_ratio"] = shift_norm / max(feat_norm, 1e-8)
             self._last_metrics["shift_scale_eff"] = float(scale)
-            return delta.detach()
+            return total_delta.detach()
+
+    def build_virtual_batch(
+        self, shifted_emb: torch.Tensor, real_classifier_weights: torch.Tensor
+    ) -> tuple[object, torch.Tensor]:
+        """Build SyntheticBatch (for decoupled AM-Softmax) + cross-session pull loss for Layer-3 virtual speakers."""
+        from caarma.components.base import SyntheticBatch
+
+        assert self._last_virt_meta is not None
+        k_virt = int(self._last_virt_meta["k_virt"].item())
+        used = int(self._last_virt_meta["used"].item())
+        m = int(self._last_virt_meta["m"].item())
+        v_emb = shifted_emb[:used]  # (K_virt * M, D_emb)
+        v_labels = torch.arange(k_virt, device=shifted_emb.device, dtype=torch.long).repeat_interleave(m)
+
+        # Exact aligned virtual speaker prototypes: normalized mean of the M multi-session acoustic embeddings
+        v_unit = F.normalize(v_emb.float(), dim=1).view(k_virt, m, -1)
+        proto = F.normalize(v_unit.detach().mean(dim=1), dim=1)  # (K_virt, D_emb)
+
+        # Cross-session multi-recording invariance pull (stop-grad mean anchor -> pulls all M recordings together)
+        intra_cos = (v_unit * proto.unsqueeze(1)).sum(dim=-1)  # (K_virt, M)
+        # Pairwise cross-session cosine (recording 0 vs recording 1 of same virtual speaker)
+        xvid_cos = (v_unit[:, 0] * v_unit[:, 1]).sum(dim=-1)
+        with torch.no_grad():
+            real_w = F.normalize(real_classifier_weights.detach().float().t(), dim=1)
+            virt_to_real = float((proto @ real_w.t()).max(dim=1).values.mean().item())
+            self._last_metrics["virt_xvid_cos"] = float(xvid_cos.mean().item())
+            self._last_metrics["virt_to_real_1nn"] = virt_to_real
+            for k, v in self._last_metrics.items():
+                self._epoch_metrics_sum[k] = self._epoch_metrics_sum.get(k, 0.0) + v
+            self._epoch_metrics_count += 1
+
+        inv_loss = (
+            float(self.p.invariance_weight) * (1.0 - intra_cos).mean()
+            if self.p.invariance_weight > 0.0
+            else shifted_emb.new_zeros(())
+        )
+        syn_batch = SyntheticBatch(
+            embeddings=v_emb,
+            labels=v_labels,
+            class_weights=proto.t().to(dtype=real_classifier_weights.dtype),
+        )
+        return syn_batch, inv_loss
 
     def invariance_loss(self, clean_emb: torch.Tensor, shifted_emb: torch.Tensor) -> torch.Tensor:
         """Stop-grad cross-session cosine invariance loss 1 - cos(sg(x_clean), x_shifted)."""

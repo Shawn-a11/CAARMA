@@ -37,6 +37,15 @@ class SessionShiftConfigSchemaTest(unittest.TestCase):
         self.assertFalse(cfg.synthetic.shared_softmax)
         self.assertEqual(cfg.critic.name, "none")
 
+    def test_prepool_virtual_speaker_config_loads_and_validates(self):
+        cfg = load_config(ROOT / "configs/experiments/vox1_full_prepool_virtual_spk.yaml", validate_components=True)
+        self.assertEqual(cfg.generator.name, "session_shift_diffusion")
+        self.assertTrue(cfg.generator.params["virtual_speakers"])
+        self.assertEqual(cfg.generator.params["sessions_per_virtual"], 2)
+        self.assertEqual(cfg.synthetic.weight, 0.12)
+        self.assertTrue(cfg.synthetic.shared_softmax)
+        self.assertTrue(cfg.synthetic.decoupled_real_softmax)
+
     def test_invalid_mode_rejected(self):
         with self.assertRaises(ConfigError):
             load_config(
@@ -209,6 +218,80 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertGreater(low_grad, 0.0)
         self.assertGreater(high_grad, 0.0)
         self.assertGreater(pool_grad, 0.0)
+
+    def test_layer3_prepool_multi_session_virtual_speakers_end_to_end(self):
+        import torch
+        import torch.nn.functional as F
+
+        from caarma.components.losses import AMSoftmax, AMSoftmaxParams
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+
+        torch.manual_seed(11)
+        dim, emb_dim, n_spk, vids_per_spk, utts_per_vid = 32, 24, 12, 3, 2
+        summaries, labels, vids = [], [], []
+        for spk in range(n_spk):
+            base = torch.randn(dim) * 1.5
+            for v in range(vids_per_spk):
+                shift = torch.randn(dim) * 0.35
+                for _ in range(utts_per_vid):
+                    summaries.append(base + shift + torch.randn(dim) * 0.1)
+                    labels.append(spk)
+                    vids.append(spk * 100 + v)
+        s_t = torch.stack(summaries)
+        y_t = torch.tensor(labels, dtype=torch.long)
+        v_t = torch.tensor(vids, dtype=torch.long)
+
+        params = SessionShiftDiffusionParams(
+            layer_idx=2,
+            mode="cfm",
+            fit_epoch=16,
+            hidden=64,
+            cfm_steps=80,
+            cfm_batch=32,
+            sample_steps=4,
+            shift_scale=1.0,
+            ramp_epochs=2,
+            ramp_start_scale=0.2,
+            invariance_weight=0.1,
+            virtual_speakers=True,
+            sessions_per_virtual=2,
+            slerp_range=(0.3, 0.7),
+            seed=9,
+        )
+        gen = SessionShiftDiffusion(params, mid_dim=dim)
+        self.assertEqual(list(gen.parameters()), [])
+        gen.on_epoch_start(16, torch.empty(1))
+
+        state, _ = gen.fit_sessions(s_t, y_t, v_t)
+        empty = gen.empty_state(emb_dim, n_spk, torch.device("cpu"))
+        self.assertEqual(set(empty.keys()), set(state.keys()))
+        self.assertEqual(tuple(state["spk_means"].shape), (n_spk, dim))
+        gen.load_state(state)
+
+        mid_frames = torch.randn(8, 16, dim)
+        total_delta = gen.make_mid_shift(mid_frames)
+        self.assertIsNotNone(total_delta)
+        assert total_delta is not None
+        self.assertEqual(tuple(total_delta.shape), (8, dim))
+        self.assertTrue(torch.isfinite(total_delta).all())
+
+        loss_fn = AMSoftmax(AMSoftmaxParams(margin=0.2, scale=30.0), num_speakers=n_spk, embedding_dim=emb_dim)
+        clean_e = (F.normalize(torch.randn(8, emb_dim), dim=1) * 5.0).detach().requires_grad_(True)
+        shifted_e = (F.normalize(torch.randn(8, emb_dim), dim=1) * 5.0).detach().requires_grad_(True)
+        real_y = torch.randint(0, n_spk, (8,))
+
+        virt_batch, inv_loss = gen.build_virtual_batch(shifted_e, loss_fn.W)
+        self.assertEqual(tuple(virt_batch.embeddings.shape), (8, emb_dim))
+        self.assertEqual(tuple(virt_batch.class_weights.shape), (emb_dim, 4))
+        self.assertIn("virt_xvid_cos", gen.batch_metrics() or {})
+        self.assertIn("virt_to_real_1nn", gen.batch_metrics() or {})
+
+        real_loss, syn_loss, _ = loss_fn.shared(clean_e, real_y, virt_batch, decouple_real=True)
+        (real_loss + 0.12 * syn_loss + inv_loss).backward()
+        self.assertIsNotNone(clean_e.grad)
+        self.assertIsNotNone(shifted_e.grad)
+        assert shifted_e.grad is not None
+        self.assertGreater(float(shifted_e.grad.abs().sum().item()), 0.0)
 
 
 if __name__ == "__main__":
