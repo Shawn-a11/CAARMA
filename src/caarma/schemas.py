@@ -463,9 +463,52 @@ class RepulsorDiffusionSlot(_SlotEntry):
     params: RepulsorDiffusionParamsSchema = Field(default_factory=RepulsorDiffusionParamsSchema)
 
 
+class SessionShiftDiffusionParamsSchema(_StrictModel):
+    layer_idx: StrictIntVal = 2
+    mode: Literal["cfm", "gaussian", "real_bank"] = "cfm"
+    fit_epoch: StrictIntVal = 16
+    refit_every_epochs: StrictIntVal = 4
+    hidden: StrictIntVal = 512
+    cfm_steps: StrictIntVal = 1500
+    cfm_batch: StrictIntVal = 1024
+    cfm_lr: StrictFloatVal = 1.0e-3
+    sample_steps: StrictIntVal = 8
+    shift_scale: StrictFloatVal = 1.0
+    ramp_epochs: StrictIntVal = 2
+    apply_prob: StrictFloatVal = 1.0
+    max_norm_std: StrictFloatVal = 3.0
+    invariance_weight: StrictFloatVal = 0.1
+    min_videos_per_speaker: StrictIntVal = 2
+    max_pairs_per_speaker: StrictIntVal = 64
+    real_bank_size: StrictIntVal = 4096
+    seed: StrictIntVal = 42
+
+    @model_validator(mode="after")
+    def _check(self) -> SessionShiftDiffusionParamsSchema:
+        where = "generator/session_shift_diffusion: "
+        if self.layer_idx < 0 or self.fit_epoch < 0 or self.refit_every_epochs < 0:
+            raise ValueError(where + "layer_idx, fit_epoch and refit_every_epochs must be >= 0")
+        if self.hidden < 16 or self.cfm_steps < 1 or self.cfm_batch < 4 or self.cfm_lr <= 0:
+            raise ValueError(where + "invalid CFM training hyperparameters")
+        if self.sample_steps < 1 or self.shift_scale < 0 or self.ramp_epochs < 0:
+            raise ValueError(where + "invalid sampling hyperparameters")
+        if not 0.0 < self.apply_prob <= 1.0:
+            raise ValueError(where + "apply_prob must lie in (0, 1]")
+        if self.max_norm_std <= 0 or self.invariance_weight < 0:
+            raise ValueError(where + "max_norm_std > 0 and invariance_weight >= 0")
+        if self.min_videos_per_speaker < 2 or self.max_pairs_per_speaker < 1 or self.real_bank_size < 16:
+            raise ValueError(where + "invalid pair/bank parameters")
+        return self
+
+
 class IdentityDiffusionSlot(_SlotEntry):
     name: Literal["identity_diffusion"] = "identity_diffusion"
     params: IdentityDiffusionParamsSchema = Field(default_factory=IdentityDiffusionParamsSchema)
+
+
+class SessionShiftDiffusionSlot(_SlotEntry):
+    name: Literal["session_shift_diffusion"] = "session_shift_diffusion"
+    params: SessionShiftDiffusionParamsSchema = Field(default_factory=SessionShiftDiffusionParamsSchema)
 
 
 class NoCriticSlot(_SlotEntry):
@@ -515,6 +558,7 @@ GeneratorSlotSpec = Annotated[
         CRPGeneratorSlot,
         RepulsorDiffusionSlot,
         IdentityDiffusionSlot,
+        SessionShiftDiffusionSlot,
     ],
     Field(discriminator="name"),
 ]
@@ -539,7 +583,15 @@ KNOWN_COMPONENTS: dict[str, tuple[str, ...]] = {
     "features": ("fbank", "waveform"),
     "encoder": ("ecapa_tdnn", "mfa_conformer", "redimnet2"),
     "loss": ("am_softmax",),
-    "generator": ("crp", "distribution", "identity_diffusion", "midpoint", "none", "repulsor_diffusion"),
+    "generator": (
+        "crp",
+        "distribution",
+        "identity_diffusion",
+        "midpoint",
+        "none",
+        "repulsor_diffusion",
+        "session_shift_diffusion",
+    ),
     "critic": ("hubert_mixup_d", "none", "projection_mlp_d", "redimnet_space"),
     "structure": ("center_loss", "none", "pacmap"),
 }

@@ -30,12 +30,88 @@ class MFAConformer(SpeakerEncoder):
         super().__init__()
         from model.MFA_Conformer import conformer_cat
         self.embedding_dim = params.embedding_dim
+        self.num_blocks = params.num_blocks
+        self.mid_dim = params.output_size
         self.net = conformer_cat(n_mels=n_mels, num_blocks=params.num_blocks, output_size=params.output_size,
                                  embedding_dim=params.embedding_dim, input_layer=params.input_layer,
                                  pos_enc_layer_type=params.pos_enc_layer_type)
 
     def forward(self, features):
         return self.net(features)
+
+    def _run_prefix(self, features: torch.Tensor, layer_idx: int):
+        """Run subsampling + Conformer blocks 0..layer_idx (inclusive), returning mid-layer frames and masks."""
+        from model.MFA_Conformer import add_optional_chunk_mask, make_pad_mask
+
+        conf = self.net.conformer
+        n_blocks = len(conf.encoders)
+        if not 0 <= layer_idx < n_blocks:
+            raise ValueError(f"MFAConformer layer_idx={layer_idx} out of range [0, {n_blocks - 1}]")
+        feat = features.squeeze(1)
+        lens = torch.round(torch.ones(feat.shape[0], device=feat.device) * feat.shape[1]).int()
+        masks = ~make_pad_mask(lens).unsqueeze(1)
+        if conf.global_cmvn is not None:
+            feat = conf.global_cmvn(feat)
+        xs, pos_emb, masks = conf.embed(feat, masks)
+        mask_pad = masks
+        chunk_masks = add_optional_chunk_mask(
+            xs, masks, conf.use_dynamic_chunk, conf.use_dynamic_left_chunk,
+            0, conf.static_chunk_size, -1,
+        )
+        prefix_out = []
+        for idx in range(layer_idx + 1):
+            xs, chunk_masks, _ = conf.encoders[idx](xs, chunk_masks, pos_emb, mask_pad)
+            prefix_out.append(xs)
+        return xs, prefix_out, chunk_masks, pos_emb, mask_pad
+
+    def extract_mid_summary(self, features: torch.Tensor, layer_idx: int) -> torch.Tensor:
+        """Return temporal-mean mid-layer representation s(H^(l)) of shape (B, D) in float32."""
+        xs, _, _, _, _ = self._run_prefix(features, layer_idx)
+        return xs.mean(dim=1).float()
+
+    def forward_with_mid_shift(self, features: torch.Tensor, layer_idx: int, shift_fn):
+        """Run clean + pre-pooling shifted branches sharing blocks 0..layer_idx and a single 2B tail forward.
+
+        Returns ``(clean_emb, shifted_emb)`` where ``shifted_emb`` is ``None`` if ``shift_fn`` returns ``None``.
+        """
+        conf = self.net.conformer
+        xs, prefix_out, chunk_masks, pos_emb, mask_pad = self._run_prefix(features, layer_idx)
+        delta = shift_fn(xs)
+
+        def _finish(all_outs: list[torch.Tensor]) -> torch.Tensor:
+            cat = torch.cat(all_outs, dim=-1)
+            if conf.normalize_before:
+                cat = conf.after_norm(cat)
+            pooled = self.net.pooling(cat.permute(0, 2, 1))
+            normed = self.net.bn(pooled)
+            return self.net.fc(normed.permute(0, 2, 1)).squeeze(1)
+
+        if delta is None:
+            out = list(prefix_out)
+            cur = xs
+            for layer in conf.encoders[layer_idx + 1:]:
+                cur, chunk_masks, _ = layer(cur, chunk_masks, pos_emb, mask_pad)
+                out.append(cur)
+            return _finish(out), None
+
+        # Batched [clean; shifted] tail pass: 1 kernel launch per upper Conformer block & DDP-safe.
+        if delta.ndim == 2:
+            delta_frames = delta.unsqueeze(1)
+        else:
+            delta_frames = delta
+        xs_shifted = xs + delta_frames.to(dtype=xs.dtype, device=xs.device)
+        cur = torch.cat([xs, xs_shifted], dim=0)
+        cm2 = torch.cat([chunk_masks, chunk_masks], dim=0)
+        mp2 = torch.cat([mask_pad, mask_pad], dim=0)
+        # pos_emb has shape (1, 2*T'-1, D) or (1, T', D) and broadcasts across batch dimension.
+        all_outs = [torch.cat([h, h], dim=0) for h in prefix_out[:-1]]
+        all_outs.append(cur)
+        for layer in conf.encoders[layer_idx + 1:]:
+            cur, cm2, _ = layer(cur, cm2, pos_emb, mp2)
+            all_outs.append(cur)
+        both = _finish(all_outs)
+        bsz = xs.shape[0]
+        return both[:bsz], both[bsz:]
 
 
 @dataclass(frozen=True)

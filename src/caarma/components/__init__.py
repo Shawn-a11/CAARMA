@@ -10,5 +10,6 @@ from caarma.components import (  # noqa: F401
     generators,
     identity_diffusion,
     losses,
+    session_shift_diffusion,
     structure,
 )

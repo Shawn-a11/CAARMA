@@ -86,6 +86,7 @@ class CaarmaTask(LightningModule):
         ctx["n_mels"] = getattr(self.features, "n_mels", 80)
         self.encoder = build("encoder", config.encoder.name, config.encoder.params, **ctx)
         ctx["embedding_dim"] = self.encoder.embedding_dim
+        ctx["mid_dim"] = getattr(self.encoder, "mid_dim", self.encoder.embedding_dim)
         self.loss = build("loss", config.loss.name, config.loss.params, **ctx)
         self.generator = build("generator", config.generator.name, config.generator.params, **ctx)
         self.critic = build("critic", config.critic.name, config.critic.params, **ctx)
@@ -149,19 +150,37 @@ class CaarmaTask(LightningModule):
 
     def _g_step(self, opt_main, waveform, label):
         self.toggle_optimizer(opt_main)
-        embedding = self.encoder(self.features(waveform))
+        feat = self.features(waveform)
+        pre_pooling = getattr(self.generator, "pre_pooling", False)
+        shifted_embedding = None
+        if pre_pooling:
+            embedding, shifted_embedding = self.encoder.forward_with_mid_shift(
+                feat, self.generator.layer_idx, self.generator.make_mid_shift
+            )
+        else:
+            embedding = self.encoder(feat)
         opt_main.zero_grad()
         # Same graph order as the 3.11 trainer: its real-loss call ran the generator first (those samples feed the
         # critic), then the synthetic-loss call ran it again. Summing gradients in the same order keeps parity to the
         # last bit (golden trace, job 24747178). Every generator returns the same samples for the same batch.
-        critic_view = self.generator.generate(embedding, label, self.loss.W)
+        critic_view = None if pre_pooling else self.generator.generate(embedding, label, self.loss.W)
         real_loss, acc = self.loss.real(embedding, label)
         total = real_loss
-        synthetic = self.generator.generate(embedding, label, self.loss.W)
+        synthetic = None if pre_pooling else self.generator.generate(embedding, label, self.loss.W)
         shared = (synthetic is not None and self.config.synthetic.shared_softmax
                   and self.current_epoch >= self.config.synthetic.shared_start_epoch)
         syn_loss = None
-        if shared:
+        if pre_pooling and shifted_embedding is not None:
+            syn_loss, _ = self.loss.real(shifted_embedding, label)
+            inv_loss = self.generator.invariance_loss(embedding, shifted_embedding)
+            total = total + self.synthetic_weight * syn_loss + inv_loss
+            self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
+            self.log("invariance_loss", inv_loss, prog_bar=False, sync_dist=False)
+            gen_metrics = self.generator.batch_metrics() if hasattr(self.generator, "batch_metrics") else None
+            if gen_metrics:
+                for key, value in gen_metrics.items():
+                    self.log(f"generator_{key}", float(value), sync_dist=False)
+        elif shared:
             if self.config.synthetic.decoupled_real_softmax:
                 real_loss, syn_loss, acc = self.loss.shared(embedding, label, synthetic, decouple_real=True)
             else:
@@ -257,17 +276,26 @@ class CaarmaTask(LightningModule):
     def _maybe_fit_components(self):
         gen_fit = self.generator.fit_epoch
         struct_fit = getattr(self.structure, "fit_epoch", None)
-        need_gen = gen_fit is not None and self.current_epoch == gen_fit
+        should_fit_fn = getattr(self.generator, "should_fit_at_epoch", None)
+        need_gen = (
+            bool(should_fit_fn(self.current_epoch))
+            if callable(should_fit_fn)
+            else (gen_fit is not None and self.current_epoch == gen_fit)
+        )
         need_struct = struct_fit is not None and self.current_epoch == struct_fit
         if need_gen or need_struct:
             states = (random.getstate(), np.random.get_state(), torch.get_rng_state(),
                       torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None)
             try:                                   # fitting must not shift the training run's random streams
-                units, labels, directions = self._gather_training_embeddings()
-                if need_gen:
-                    self._fit_one_component("generator", self.generator, units, labels, directions)
-                if need_struct:
-                    self._fit_one_component("structure", self.structure, units, labels, directions)
+                if need_gen and getattr(self.generator, "pre_pooling", False):
+                    summaries, labels, video_ids = self._gather_training_mid_summaries(self.generator.layer_idx)
+                    self._fit_prepool_generator(summaries, labels, video_ids)
+                if (need_gen and not getattr(self.generator, "pre_pooling", False)) or need_struct:
+                    units, labels, directions = self._gather_training_embeddings()
+                    if need_gen and not getattr(self.generator, "pre_pooling", False):
+                        self._fit_one_component("generator", self.generator, units, labels, directions)
+                    if need_struct:
+                        self._fit_one_component("structure", self.structure, units, labels, directions)
             finally:
                 random.setstate(states[0])
                 np.random.set_state(states[1])
@@ -278,6 +306,58 @@ class CaarmaTask(LightningModule):
             raise RuntimeError("generator not fitted after its fit_epoch (resumed without generator_state?)")
         if struct_fit is not None and self.current_epoch > struct_fit and self.structure.state_tensors() is None:
             raise RuntimeError("structure not fitted after its fit_epoch (resumed without structure_state?)")
+
+    def _gather_training_mid_summaries(self, layer_idx: int):
+        from caarma.components.session_shift_diffusion import extract_video_hash
+
+        loader = self.data_component.embedding_loader(self.config.data, self.trainer.world_size, self.global_rank)
+        modes = (self.features.training, self.encoder.training)
+        self.features.eval()
+        self.encoder.eval()
+        summaries, labels, video_ids = [], [], []
+        use_cuda_amp = self.device.type == "cuda"
+        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_cuda_amp):
+            for batch in loader:
+                feat = self.features(batch["waveform"].to(self.device, non_blocking=True))
+                summaries.append(self.encoder.extract_mid_summary(feat, layer_idx).float())
+                labels.append(torch.as_tensor(batch["mapped_id"]).to(self.device))
+                v_hashes = [extract_video_hash(p) for p in batch["path"]]
+                video_ids.append(torch.tensor(v_hashes, dtype=torch.long, device=self.device))
+        self.features.train(modes[0])
+        self.encoder.train(modes[1])
+        s_cat = torch.cat(summaries)
+        y_cat = torch.cat(labels).long()
+        v_cat = torch.cat(video_ids).long()
+        if not torch.isfinite(s_cat).all():
+            raise RuntimeError("non-finite mid-layer summaries")
+        if dist.is_available() and dist.is_initialized():
+            gathered = []
+            for local in (s_cat.contiguous(), y_cat.contiguous(), v_cat.contiguous()):
+                parts = [torch.empty_like(local) for _ in range(dist.get_world_size())]
+                dist.all_gather(parts, local)
+                gathered.append(torch.cat(parts))
+            s_cat, y_cat, v_cat = gathered
+        return s_cat, y_cat, v_cat
+
+    def _fit_prepool_generator(self, summaries, labels, video_ids):
+        start = time.time()
+        distributed = dist.is_available() and dist.is_initialized()
+        if self.trainer.is_global_zero:
+            state, record = self.generator.fit_sessions(summaries, labels, video_ids)
+            record.update({"epoch": self.current_epoch, "rows": int(len(summaries)),
+                           "seconds": round(time.time() - start, 1)})
+            print("GENERATOR_FIT " + json.dumps(record), flush=True)
+            if self.run_dir is not None:
+                (Path(self.run_dir) / f"generator_fit_epoch{self.current_epoch:02d}.json").write_text(
+                    json.dumps(record)
+                )
+        else:
+            state = self.generator.empty_state(self.encoder.embedding_dim, self.num_speakers, self.device)
+        if distributed:
+            for key in sorted(state):
+                state[key] = state[key].to(self.device).contiguous()
+                dist.broadcast(state[key], 0)
+        self.generator.load_state(state)
 
     def _embed_training_set(self):
         loader = self.data_component.embedding_loader(self.config.data, self.trainer.world_size, self.global_rank)

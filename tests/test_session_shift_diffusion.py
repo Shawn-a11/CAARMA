@@ -1,0 +1,201 @@
+"""Tests for Pre-Pooling Frame-Level Cross-Video Session-Shift Diffusion."""
+
+from __future__ import annotations
+
+import os
+import unittest
+from pathlib import Path
+
+from caarma.config import load_config, run_hash
+from caarma.registry import ConfigError
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV = {
+    "CAARMA_TRAIN_MANIFEST": "/data/train.csv",
+    "CAARMA_TRIAL_PATH": "/data/trials.txt",
+    "CAARMA_VOX1_EVAL_ROOT": "/data/test/",
+    "CAARMA_HUBERT_CACHE": "/cache",
+    "CAARMA_RUN_ROOT": "/runs",
+}
+
+
+class SessionShiftConfigSchemaTest(unittest.TestCase):
+    def setUp(self):
+        self._env = {k: os.environ.get(k) for k in ENV}
+        os.environ.update(ENV)
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    def test_prepool_config_loads_and_validates(self):
+        cfg = load_config(ROOT / "configs/experiments/vox1_full_prepool_session_diff.yaml", validate_components=True)
+        self.assertEqual(cfg.generator.name, "session_shift_diffusion")
+        self.assertEqual(cfg.generator.params["layer_idx"], 2)
+        self.assertEqual(cfg.generator.params["mode"], "cfm")
+        self.assertEqual(cfg.synthetic.weight, 0.25)
+        self.assertFalse(cfg.synthetic.shared_softmax)
+        self.assertEqual(cfg.critic.name, "none")
+
+    def test_invalid_mode_rejected(self):
+        with self.assertRaises(ConfigError):
+            load_config(
+                ROOT / "configs/experiments/vox1_full_prepool_session_diff.yaml",
+                overrides=["generator.params.mode=invalid_mode"],
+                validate_components=True,
+            )
+
+    def test_hash_changes_with_layer_or_mode(self):
+        a = load_config(ROOT / "configs/experiments/vox1_full_prepool_session_diff.yaml")
+        b = load_config(
+            ROOT / "configs/experiments/vox1_full_prepool_session_diff.yaml",
+            overrides=["generator.params.mode=gaussian"],
+        )
+        c = load_config(
+            ROOT / "configs/experiments/vox1_full_prepool_session_diff.yaml",
+            overrides=["generator.params.layer_idx=3"],
+        )
+        self.assertNotEqual(run_hash(a), run_hash(b))
+        self.assertNotEqual(run_hash(a), run_hash(c))
+
+
+class SessionShiftRuntimeTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("torch not installed in this environment")
+
+    def test_video_hash_deterministic_and_distinct(self):
+        from caarma.components.session_shift_diffusion import extract_video_hash
+
+        h1 = extract_video_hash("/tmp/vox/id10001/1zcIwhmdeo4/00001.wav")
+        h2 = extract_video_hash("/tmp/vox/id10001/1zcIwhmdeo4/00002.wav")
+        h3 = extract_video_hash("/tmp/vox/id10001/7gWzK2x9abc/00001.wav")
+        self.assertEqual(h1, h2)
+        self.assertNotEqual(h1, h3)
+
+    def test_cfm_gaussian_and_real_bank_fit_broadcast_and_sample(self):
+        import torch
+
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+
+        torch.manual_seed(0)
+        dim = 32
+        n_spk, vids_per_spk, utts_per_vid = 12, 4, 3
+        summaries, labels, vids = [], [], []
+        # Structured synthetic channel shift: true session vector depends on speaker + low-rank channel shift
+        channel_basis = torch.randn(4, dim)
+        for spk in range(n_spk):
+            spk_vec = torch.randn(dim) * 1.5
+            for v in range(vids_per_spk):
+                sess_shift = torch.randn(4) @ channel_basis * 0.5
+                vid_id = spk * 100 + v
+                for _ in range(utts_per_vid):
+                    summaries.append(spk_vec + sess_shift + torch.randn(dim) * 0.1)
+                    labels.append(spk)
+                    vids.append(vid_id)
+        s_t = torch.stack(summaries)
+        y_t = torch.tensor(labels, dtype=torch.long)
+        v_t = torch.tensor(vids, dtype=torch.long)
+
+        for mode in ("cfm", "gaussian", "real_bank"):
+            params = SessionShiftDiffusionParams(
+                layer_idx=2,
+                mode=mode,
+                fit_epoch=16,
+                hidden=64,
+                cfm_steps=120,
+                cfm_batch=32,
+                sample_steps=4,
+                shift_scale=1.0,
+                ramp_epochs=0,
+                real_bank_size=64,
+                seed=7,
+            )
+            gen = SessionShiftDiffusion(params, mid_dim=dim)
+            # Zero trainable parameters registered on nn.Module -> preserves B0 AdamW state on branch resume
+            self.assertEqual(list(gen.parameters()), [])
+            gen.on_epoch_start(16, torch.empty(1))
+
+            state, record = gen.fit_sessions(s_t, y_t, v_t)
+            self.assertEqual(record["multi_video_speakers"], n_spk)
+            self.assertGreater(record["session_to_within_ratio"], 1.0)
+            if mode == "cfm":
+                self.assertLess(record["cfm_loss_end"], record["cfm_loss_start"])
+
+            # Verify empty_state + load_state DDP broadcast shape match
+            empty = gen.empty_state(192, n_spk, torch.device("cpu"))
+            self.assertEqual(set(empty.keys()), set(state.keys()))
+            for k in state:
+                self.assertEqual(tuple(empty[k].shape), tuple(state[k].shape))
+            gen.load_state(state)
+
+            # Checkpoint round-trip
+            ckpt_st = gen.checkpoint_state()
+            gen2 = SessionShiftDiffusion(params, mid_dim=dim)
+            gen2.restore_checkpoint_state(ckpt_st, torch.device("cpu"))
+            gen2.on_epoch_start(16, torch.empty(1))
+
+            # Sample mid-layer shift and check shape + finiteness + invariance loss
+            mid_frames = torch.randn(6, 20, dim)
+            delta = gen2.make_mid_shift(mid_frames)
+            self.assertIsNotNone(delta)
+            assert delta is not None
+            self.assertEqual(tuple(delta.shape), (6, dim))
+            self.assertTrue(torch.isfinite(delta).all())
+            self.assertFalse(delta.requires_grad)
+
+            clean_e = torch.randn(6, 16, requires_grad=True)
+            shift_e = torch.randn(6, 16, requires_grad=True)
+            inv = gen2.invariance_loss(clean_e, shift_e)
+            inv.backward()
+            # Stop-grad on clean anchor: clean_e.grad must be None, shift_e.grad must be non-zero
+            self.assertIsNone(clean_e.grad)
+            self.assertIsNotNone(shift_e.grad)
+            assert shift_e.grad is not None
+            self.assertGreater(float(shift_e.grad.abs().sum().item()), 0.0)
+
+    def test_mfa_conformer_mid_shift_parity_and_gradients(self):
+        try:
+            import speechbrain  # noqa: F401
+        except ImportError:
+            self.skipTest("speechbrain not installed in this environment")
+        import torch
+
+        from caarma.components.encoders import MFAConformer, MFAConformerParams
+
+        torch.manual_seed(42)
+        enc = MFAConformer(MFAConformerParams(embedding_dim=32, num_blocks=4, output_size=32), n_mels=40)
+        enc.eval()
+        feat = torch.randn(3, 1, 30, 40)
+
+        # Zero shift in eval mode must match standard MFAConformer.forward bit-closely
+        ref = enc(feat)
+        clean, shifted = enc.forward_with_mid_shift(
+            feat, layer_idx=1, shift_fn=lambda xs: torch.zeros(xs.shape[0], xs.shape[2])
+        )
+        self.assertIsNotNone(shifted)
+        assert shifted is not None
+        self.assertTrue(torch.allclose(ref, clean, atol=1e-5))
+        self.assertTrue(torch.allclose(ref, shifted, atol=1e-5))
+
+        # Training mode with non-zero shift: grads flow to BOTH lower (block 0..1) and upper (block 2..3 + ASP + FC)
+        enc.train()
+        clean_t, shifted_t = enc.forward_with_mid_shift(
+            feat, layer_idx=1, shift_fn=lambda xs: torch.randn(xs.shape[0], xs.shape[2]) * 0.25
+        )
+        assert shifted_t is not None
+        self.assertFalse(torch.allclose(clean_t, shifted_t))
+        loss = clean_t.pow(2).mean() + shifted_t.pow(2).mean()
+        loss.backward()
+        low_grad = sum(p.grad.abs().sum().item() for p in enc.net.conformer.encoders[0].parameters() if p.grad is not None)
+        high_grad = sum(p.grad.abs().sum().item() for p in enc.net.conformer.encoders[3].parameters() if p.grad is not None)
+        pool_grad = sum(p.grad.abs().sum().item() for p in enc.net.pooling.parameters() if p.grad is not None)
+        self.assertGreater(low_grad, 0.0)
+        self.assertGreater(high_grad, 0.0)
+        self.assertGreater(pool_grad, 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

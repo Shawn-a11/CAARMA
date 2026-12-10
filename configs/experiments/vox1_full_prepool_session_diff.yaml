@@ -1,0 +1,43 @@
+# Pre-Pooling Frame-Level Cross-Video Session-Shift Diffusion (Full 1,211-speaker VoxCeleb1).
+# Branches cleanly from B0 ep-15 (before_ep16.ckpt) while preserving 100% of B0's AdamW state.
+# Intervenes at Conformer block 2 (of 6, D=256) before upper self-attention + Attentive Statistics Pooling,
+# learning real cross-video channel shifts delta_sess = s_{y,v2} - s_{y,v1} via Conditional Flow Matching.
+
+base: ../base/caarma_3p11.yaml
+name: vox1_full_prepool_session_diff
+
+critic:
+  name: none
+
+structure:
+  name: none
+
+generator:
+  name: session_shift_diffusion
+  params:
+    layer_idx: 2
+    mode: cfm
+    fit_epoch: 16
+    refit_every_epochs: 4
+    hidden: 512
+    cfm_steps: 1500
+    cfm_batch: 1024
+    cfm_lr: 1.0e-3
+    sample_steps: 8
+    shift_scale: 1.0
+    ramp_epochs: 2
+    apply_prob: 1.0
+    max_norm_std: 3.0
+    invariance_weight: 0.1
+    min_videos_per_speaker: 2
+    max_pairs_per_speaker: 64
+    real_bank_size: 4096
+    seed: 42
+
+synthetic:
+  weight: 0.25
+  shared_softmax: false
+  shared_start_epoch: 0
+
+output:
+  title: vox1_full_prepool_session_diff
