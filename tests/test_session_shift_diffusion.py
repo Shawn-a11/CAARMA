@@ -268,12 +268,37 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertEqual(tuple(state["spk_means"].shape), (n_spk, dim))
         gen.load_state(state)
 
-        mid_frames = torch.randn(8, 16, dim)
-        total_delta = gen.make_mid_shift(mid_frames)
-        self.assertIsNotNone(total_delta)
-        assert total_delta is not None
-        self.assertEqual(tuple(total_delta.shape), (8, dim))
-        self.assertTrue(torch.isfinite(total_delta).all())
+        mid_frames = torch.randn(8, 16, dim, requires_grad=True)
+        prefix0 = torch.randn(8, 16, dim, requires_grad=True)
+        prefix1 = torch.randn(8, 16, dim, requires_grad=True)
+        out_dict = gen.make_mid_shift(mid_frames, prefix_out=[prefix0, prefix1, mid_frames])
+        self.assertIsInstance(out_dict, dict)
+        assert isinstance(out_dict, dict)
+        xs_s = out_dict["xs_shifted"]
+        pref_s = out_dict["prefix_shifted"]
+        self.assertEqual(tuple(xs_s.shape), (8, 16, dim))
+        self.assertEqual(len(pref_s), 2)
+        self.assertTrue(torch.isfinite(xs_s).all())
+
+        # Regression test: clean-only BatchNorm1d backward must NEVER trigger in-place version errors
+        # under torch.autograd.set_detect_anomaly(True) and must keep running_mean/running_var clean-only.
+        with torch.autograd.set_detect_anomaly(True):
+            bn = torch.nn.BatchNorm1d(dim)
+            bn.train()
+            clean_feat = torch.randn(8, dim, 1, requires_grad=True)
+            huge_shifted = (torch.randn(8, dim, 1) + 100.0).detach().requires_grad_(True)
+            clean_out = bn(clean_feat)
+            rm_after_clean = bn.running_mean.clone()
+            rv_after_clean = bn.running_var.clone()
+            shifted_out = F.batch_norm(
+                huge_shifted, None, None, bn.weight, bn.bias, training=True, momentum=0.0, eps=bn.eps
+            )
+            self.assertTrue(torch.allclose(bn.running_mean, rm_after_clean))
+            self.assertTrue(torch.allclose(bn.running_var, rv_after_clean))
+            (clean_out.pow(2).mean() + shifted_out.pow(2).mean()).backward()
+            self.assertIsNotNone(clean_feat.grad)
+            self.assertIsNotNone(huge_shifted.grad)
+            self.assertIsNotNone(bn.weight.grad)
 
         loss_fn = AMSoftmax(AMSoftmaxParams(margin=0.2, scale=30.0), num_speakers=n_spk, embedding_dim=emb_dim)
         clean_e = (F.normalize(torch.randn(8, emb_dim), dim=1) * 5.0).detach().requires_grad_(True)
@@ -287,9 +312,11 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertIn("virt_to_real_1nn", gen.batch_metrics() or {})
 
         real_loss, syn_loss, _ = loss_fn.shared(clean_e, real_y, virt_batch, decouple_real=True)
-        (real_loss + 0.12 * syn_loss + inv_loss).backward()
+        (real_loss + 0.12 * syn_loss + inv_loss + xs_s.pow(2).mean() * 0.01 + pref_s[0].pow(2).mean() * 0.01).backward()
         self.assertIsNotNone(clean_e.grad)
         self.assertIsNotNone(shifted_e.grad)
+        self.assertIsNotNone(mid_frames.grad)
+        self.assertIsNotNone(prefix0.grad)
         assert shifted_e.grad is not None
         self.assertGreater(float(shifted_e.grad.abs().sum().item()), 0.0)
 

@@ -76,27 +76,31 @@ class MFAConformer(SpeakerEncoder):
         """
         conf = self.net.conformer
         xs, prefix_out, chunk_masks, pos_emb, mask_pad = self._run_prefix(features, layer_idx)
-        delta = shift_fn(xs)
+        try:
+            delta = shift_fn(xs, prefix_out)
+        except TypeError:
+            delta = shift_fn(xs)
 
         def _apply_bn_clean_stats(bn_mod: torch.nn.Module, pooled: torch.Tensor, bsz: int) -> torch.Tensor:
-            """Update BatchNorm running stats using only the clean half while keeping full grads on both halves."""
+            """Update BatchNorm running stats using only the clean half with zero in-place buffer mutations."""
             if not bn_mod.training:
                 return bn_mod(pooled)
             clean_out = bn_mod(pooled[:bsz])
-            saved = []
-            for sub in bn_mod.modules():
-                if isinstance(sub, torch.nn.modules.batchnorm._BatchNorm) and sub.track_running_stats:
-                    saved.append((
-                        sub,
-                        sub.running_mean.clone(),
-                        sub.running_var.clone(),
-                        sub.num_batches_tracked.clone(),
-                    ))
-            shifted_out = bn_mod(pooled[bsz:])
-            for sub, rm, rv, nbt in saved:
-                sub.running_mean.copy_(rm)
-                sub.running_var.copy_(rv)
-                sub.num_batches_tracked.copy_(nbt)
+            # Locate the underlying PyTorch _BatchNorm (works for both nn.BatchNorm1d and SpeechBrain BatchNorm1d)
+            inner = getattr(bn_mod, "norm", bn_mod)
+            if isinstance(inner, torch.nn.modules.batchnorm._BatchNorm):
+                shifted_out = torch.nn.functional.batch_norm(
+                    pooled[bsz:],
+                    running_mean=None,
+                    running_var=None,
+                    weight=inner.weight,
+                    bias=inner.bias,
+                    training=True,
+                    momentum=0.0,
+                    eps=inner.eps,
+                )
+            else:
+                shifted_out = bn_mod(pooled[bsz:])
             return torch.cat([clean_out, shifted_out], dim=0)
 
         def _finish(all_outs: list[torch.Tensor], split_bn_bsz: Optional[int] = None) -> torch.Tensor:
@@ -118,17 +122,25 @@ class MFAConformer(SpeakerEncoder):
                 out.append(cur)
             return _finish(out), None
 
-        # Batched [clean; shifted] tail pass: 1 kernel launch per upper Conformer block & DDP-safe.
-        if delta.ndim == 2:
-            delta_frames = delta.unsqueeze(1)
+        # Support either (a) tensor shift delta on xs (real-speaker session shift) or
+        # (b) dict {"xs_shifted": (B,T',D), "prefix_shifted": list[(B,T',D)]} for Layer-3 acoustic virtual speakers
+        # so ALL prefix MFA layers 0..layer_idx stay identity-consistent across virtual multi-session recordings.
+        if isinstance(delta, dict):
+            xs_shifted = delta["xs_shifted"].to(dtype=xs.dtype, device=xs.device)
+            prefix_shifted = [h.to(dtype=xs.dtype, device=xs.device) for h in delta["prefix_shifted"]]
+            all_outs = [
+                torch.cat([h_c, h_s], dim=0)
+                for h_c, h_s in zip(prefix_out[:-1], prefix_shifted, strict=True)
+            ]
         else:
-            delta_frames = delta
-        xs_shifted = xs + delta_frames.to(dtype=xs.dtype, device=xs.device)
+            delta_frames = delta.unsqueeze(1) if delta.ndim == 2 else delta
+            xs_shifted = xs + delta_frames.to(dtype=xs.dtype, device=xs.device)
+            all_outs = [torch.cat([h, h], dim=0) for h in prefix_out[:-1]]
+
         cur = torch.cat([xs, xs_shifted], dim=0)
         cm2 = torch.cat([chunk_masks, chunk_masks], dim=0)
         mp2 = torch.cat([mask_pad, mask_pad], dim=0)
         # pos_emb has shape (1, 2*T'-1, D) or (1, T', D) and broadcasts across batch dimension.
-        all_outs = [torch.cat([h, h], dim=0) for h in prefix_out[:-1]]
         all_outs.append(cur)
         for layer in conf.encoders[layer_idx + 1:]:
             cur, cm2, _ = layer(cur, cm2, pos_emb, mp2)
