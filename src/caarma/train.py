@@ -174,7 +174,15 @@ class CaarmaTask(LightningModule):
             if getattr(self.generator, "virtual_speakers", False):
                 virt_batch, inv_loss = self.generator.build_virtual_batch(shifted_embedding, self.loss.W)
                 decouple = bool(self.config.synthetic.decoupled_real_softmax)
-                real_loss, syn_loss, acc = self.loss.shared(embedding, label, virt_batch, decouple_real=decouple)
+                if isinstance(virt_batch, (list, tuple)):
+                    real_loss, syn_0, acc = self.loss.shared(embedding, label, virt_batch[0], decouple_real=decouple)
+                    syn_losses = [syn_0]
+                    for vb in virt_batch[1:]:
+                        _, syn_r, _ = self.loss.shared(embedding, label, vb, decouple_real=decouple)
+                        syn_losses.append(syn_r)
+                    syn_loss = sum(syn_losses) / float(len(syn_losses))
+                else:
+                    real_loss, syn_loss, acc = self.loss.shared(embedding, label, virt_batch, decouple_real=decouple)
                 total = real_loss + self.synthetic_weight * syn_loss + inv_loss
             else:
                 syn_loss, _ = self.loss.real(shifted_embedding, label)
@@ -189,7 +197,14 @@ class CaarmaTask(LightningModule):
                 if getattr(self.generator, "_epoch_metrics_count", 0) == 1 and self.trainer.is_global_zero:
                     print(
                         "PREPOOL_DIAG "
-                        + json.dumps({"epoch": int(self.current_epoch), "step": int(self.global_step), **gen_metrics}),
+                        + json.dumps({
+                            "epoch": int(self.current_epoch),
+                            "step": int(self.global_step),
+                            "am_loss_real": round(float(real_loss.detach().item()), 5),
+                            "am_loss_syn": round(float(syn_loss.detach().item()), 5),
+                            "inv_loss": round(float(inv_loss.detach().item()), 5),
+                            **gen_metrics,
+                        }),
                         flush=True,
                     )
         elif shared:

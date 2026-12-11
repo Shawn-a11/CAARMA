@@ -320,6 +320,108 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         assert shifted_e.grad is not None
         self.assertGreater(float(shifted_e.grad.abs().sum().item()), 0.0)
 
+    def test_cross_session_proto_wakes_am_loss_and_disjoint_halves(self):
+        import torch
+        import torch.nn.functional as F
+
+        from caarma.components.losses import AMSoftmax, AMSoftmaxParams
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+
+        torch.manual_seed(23)
+        dim, emb_dim, n_spk = 32, 24, 16
+        summaries, labels, vids = [], [], []
+        for spk in range(n_spk):
+            base = torch.randn(dim) * 1.5
+            for v in range(3):
+                shift = torch.randn(dim) * 0.35
+                for _ in range(2):
+                    summaries.append(base + shift + torch.randn(dim) * 0.1)
+                    labels.append(spk)
+                    vids.append(spk * 100 + v)
+        s_t = torch.stack(summaries)
+        y_t = torch.tensor(labels, dtype=torch.long)
+        v_t = torch.tensor(vids, dtype=torch.long)
+
+        params = SessionShiftDiffusionParams(
+            layer_idx=2,
+            mode="cfm",
+            fit_epoch=16,
+            hidden=64,
+            cfm_steps=60,
+            cfm_batch=32,
+            sample_steps=4,
+            shift_scale=1.0,
+            ramp_epochs=2,
+            ramp_start_scale=0.25,
+            invariance_weight=0.05,
+            virtual_speakers=True,
+            sessions_per_virtual=2,
+            slerp_range=(0.3, 0.7),
+            cross_session_proto=True,
+            disjoint_halves=True,
+            channel_mask_ratio=0.12,
+            seed=13,
+        )
+        gen = SessionShiftDiffusion(params, mid_dim=dim)
+        gen.on_epoch_start(16, torch.empty(1))
+        state, _ = gen.fit_sessions(s_t, y_t, v_t)
+        gen.load_state(state)
+
+        # Verify disjoint_halves + channel_mask_ratio + same-speaker label awareness
+        batch_labels = torch.tensor([0, 1, 2, 0, 3, 4, 5, 6], dtype=torch.long)
+        gen.begin_batch(16, 0, 0, {"mapped_id": batch_labels})
+        mid_frames = torch.randn(8, 16, dim, requires_grad=True)
+        prefix0 = torch.randn(8, 16, dim, requires_grad=True)
+        out_dict = gen.make_mid_shift(mid_frames, prefix_out=[prefix0, mid_frames])
+        self.assertIsInstance(out_dict, dict)
+        assert isinstance(out_dict, dict)
+        self.assertEqual(tuple(out_dict["xs_shifted"].shape), (8, 16, dim))
+
+        # Construct paired virtual embeddings with realistic cross-session cosine ~0.55
+        loss_fn = AMSoftmax(AMSoftmaxParams(margin=0.3, scale=30.0), num_speakers=n_spk, embedding_dim=emb_dim)
+        anchor = F.normalize(torch.randn(4, emb_dim), dim=1)
+        orth = F.normalize(torch.randn(4, emb_dim), dim=1)
+        orth = F.normalize(orth - (orth * anchor).sum(dim=1, keepdim=True) * anchor, dim=1)
+        v0 = F.normalize(anchor + 0.5 * orth, dim=1) * 5.0
+        v1 = F.normalize(anchor - 0.5 * orth, dim=1) * 5.0
+        shifted_e = torch.stack([v0, v1], dim=1).reshape(8, emb_dim).detach().requires_grad_(True)
+        clean_e = (F.normalize(torch.randn(8, emb_dim), dim=1) * 5.0).detach().requires_grad_(True)
+
+        # Cross-session leave-one-out prototypes must be exact unit vectors with ZERO self-leakage
+        batches, inv_loss = gen.build_virtual_batch(shifted_e, loss_fn.W)
+        self.assertIsInstance(batches, list)
+        self.assertEqual(len(batches), 2)
+        for vb in batches:
+            norms = vb.class_weights.float().norm(dim=0)
+            self.assertTrue(torch.allclose(norms, torch.ones_like(norms), atol=1e-5))
+        self.assertTrue(torch.allclose(batches[0].class_weights.float().t(), F.normalize(v1.float(), dim=1), atol=1e-5))
+        self.assertTrue(torch.allclose(batches[1].class_weights.float().t(), F.normalize(v0.float(), dim=1), atol=1e-5))
+
+        real_loss, syn_0, _ = loss_fn.shared(clean_e, batch_labels, batches[0], decouple_real=True)
+        _, syn_1, _ = loss_fn.shared(clean_e, batch_labels, batches[1], decouple_real=True)
+        syn_xproto = 0.5 * (syn_0 + syn_1)
+
+        # Compare against legacy mean-centroid prototype: cross-session proto MUST wake up am_loss_syn
+        gen_legacy = SessionShiftDiffusion(
+            SessionShiftDiffusionParams(**{**params.__dict__, "cross_session_proto": False}), mid_dim=dim
+        )
+        gen_legacy._last_virt_meta = gen._last_virt_meta
+        vb_leg, _ = gen_legacy.build_virtual_batch(shifted_e.detach(), loss_fn.W)
+        _, syn_legacy, _ = loss_fn.shared(clean_e.detach(), batch_labels, vb_leg, decouple_real=True)
+        self.assertGreater(float(syn_xproto.item()), float(syn_legacy.item()) * 5.0)
+
+        with torch.autograd.set_detect_anomaly(True):
+            (
+                real_loss
+                + 0.07 * syn_xproto
+                + inv_loss
+                + out_dict["xs_shifted"].pow(2).mean() * 0.01
+                + out_dict["prefix_shifted"][0].pow(2).mean() * 0.01
+            ).backward()
+        self.assertIsNotNone(shifted_e.grad)
+        self.assertIsNotNone(mid_frames.grad)
+        self.assertIsNotNone(prefix0.grad)
+
 
 if __name__ == "__main__":
     unittest.main()

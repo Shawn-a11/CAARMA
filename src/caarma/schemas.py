@@ -485,6 +485,9 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
     virtual_speakers: StrictBoolVal = False
     sessions_per_virtual: StrictIntVal = 2
     slerp_range: tuple[StrictFloatVal, StrictFloatVal] = (0.3, 0.7)
+    cross_session_proto: StrictBoolVal = False
+    disjoint_halves: StrictBoolVal = False
+    channel_mask_ratio: StrictFloatVal = 0.0
     seed: StrictIntVal = 42
 
     @model_validator(mode="after")
@@ -508,6 +511,8 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "sessions_per_virtual must be >= 2")
         if not 0.0 < self.slerp_range[0] <= self.slerp_range[1] < 1.0:
             raise ValueError(where + "slerp_range must satisfy 0 < low <= high < 1")
+        if not 0.0 <= self.channel_mask_ratio < 0.8:
+            raise ValueError(where + "channel_mask_ratio must lie in [0, 0.8)")
         return self
 
 

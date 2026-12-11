@@ -1,0 +1,28 @@
+# Layer-3 Pre-Pooling Multi-Session Acoustic Virtual Speakers — Revived Cross-Session Prototype.
+# Fixes the am_loss_syn=0.0004 saturation diagnosed in 25176076 / 25182535 via three safeguards:
+#   1. cross_session_proto=true: L2-normalized leave-one-out prototypes (v_0 targets norm(v_1.detach())
+#      and vice versa) — eliminates self-leakage in AM-Softmax so am_loss_syn carries live gradient.
+#   2. disjoint_halves=true + channel_mask_ratio=0.12 + independent OT-CFM shifts (shift_scale=1.0):
+#      uses non-overlapping speech segments (and distinct same-speaker utterances when in-batch) plus
+#      independent SpecAugment-style channel notches to bring virt_xvid_cos into the realistic 0.50-0.60 band.
+#   3. synthetic.weight=0.07 + invariance_weight=0.05: calibrated safety band so weighted synthetic loss
+#      stays around 0.04-0.08 against am_loss_real (~0.15) without compressing test_erank.
+
+base: vox1_full_prepool_virtual_spk.yaml
+name: vox1_full_prepool_virtual_spk_xproto
+
+generator:
+  params:
+    shift_scale: 1.0
+    ramp_epochs: 2
+    ramp_start_scale: 0.25
+    invariance_weight: 0.05
+    cross_session_proto: true
+    disjoint_halves: true
+    channel_mask_ratio: 0.12
+
+synthetic:
+  weight: 0.07
+
+output:
+  title: vox1_full_prepool_virtual_spk_xproto

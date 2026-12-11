@@ -132,6 +132,9 @@ class SessionShiftDiffusionParams:
     virtual_speakers: bool = False
     sessions_per_virtual: int = 2
     slerp_range: tuple[float, float] = (0.3, 0.7)
+    cross_session_proto: bool = False
+    disjoint_halves: bool = False
+    channel_mask_ratio: float = 0.0
     seed: int = 42
 
     def check(self) -> None:
@@ -157,6 +160,8 @@ class SessionShiftDiffusionParams:
             raise ConfigError("generator/session_shift_diffusion: sessions_per_virtual must be >= 2")
         if not 0.0 < self.slerp_range[0] <= self.slerp_range[1] < 1.0:
             raise ConfigError("generator/session_shift_diffusion: slerp_range must satisfy 0 < low <= high < 1")
+        if not 0.0 <= self.channel_mask_ratio < 0.8:
+            raise ConfigError("generator/session_shift_diffusion: channel_mask_ratio must lie in [0, 0.8)")
 
 
 @register("generator", "session_shift_diffusion")
@@ -176,6 +181,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
         self.virtual_speakers = bool(params.virtual_speakers)
         self._current_epoch = 0
         self._last_virt_meta: dict[str, torch.Tensor] | None = None
+        self._batch_labels: torch.Tensor | None = None
         # Keep CFM module + fitted buffers outside nn.Module parameters so opt_main stays identical
         # to B0 (preserving 100% of AdamW momentum on branch resume) and DDP has zero unused params.
         self._runtime: dict[str, object] = {
@@ -204,6 +210,11 @@ class SessionShiftDiffusion(SyntheticGenerator):
         self._current_epoch = int(epoch)
         self._epoch_metrics_sum = {}
         self._epoch_metrics_count = 0
+
+    def begin_batch(self, epoch: int, batch_idx: int, rank: int, batch: dict | None = None) -> None:
+        self._batch_labels = None
+        if isinstance(batch, dict) and "mapped_id" in batch and torch.is_tensor(batch["mapped_id"]):
+            self._batch_labels = batch["mapped_id"].detach()
 
     def _effective_scale(self) -> float:
         if self.p.ramp_epochs <= 0:
@@ -524,19 +535,69 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 a_idx = torch.arange(k_virt, device=device) % bsz
                 offset = torch.randint(1, max(2, bsz), (k_virt,), device=device)
                 b_idx = (a_idx + offset) % bsz
+                labels = self._batch_labels
+                if labels is not None and len(labels) == bsz:
+                    lbl = labels.to(device)
+                    # Avoid pairing two utterances of the same real speaker as (A, B)
+                    same_ab = lbl[a_idx] == lbl[b_idx]
+                    if same_ab.any():
+                        b_idx = torch.where(same_ab, (b_idx + 1) % bsz, b_idx)
                 lam = t_low + (t_high - t_low) * torch.rand((k_virt, 1, 1), device=device, dtype=mid_frames.dtype)
-                # Expand across M recordings per virtual speaker
+                # Expand across M recordings per virtual speaker; prefer distinct same-speaker utterances if present
                 a_rep = a_idx.repeat_interleave(m)
                 b_rep = b_idx.repeat_interleave(m)
+                if self.p.disjoint_halves and labels is not None and len(labels) == bsz and m > 1:
+                    lbl_cpu = labels.cpu().tolist()
+                    by_spk: dict[int, list[int]] = {}
+                    for i_u, s_u in enumerate(lbl_cpu):
+                        by_spk.setdefault(int(s_u), []).append(i_u)
+                    a_list = a_rep.cpu().tolist()
+                    b_list = b_rep.cpu().tolist()
+                    for k_i in range(k_virt):
+                        a0 = a_list[k_i * m]
+                        b0 = b_list[k_i * m]
+                        a_pool = [i_u for i_u in by_spk.get(int(lbl_cpu[a0]), []) if i_u != a0]
+                        b_pool = [i_u for i_u in by_spk.get(int(lbl_cpu[b0]), []) if i_u != b0]
+                        for r in range(1, m):
+                            if a_pool:
+                                a_list[k_i * m + r] = a_pool[(r - 1) % len(a_pool)]
+                            if b_pool:
+                                b_list[k_i * m + r] = b_pool[(r - 1) % len(b_pool)]
+                    a_rep = torch.tensor(a_list, device=device, dtype=torch.long)
+                    b_rep = torch.tensor(b_list, device=device, dtype=torch.long)
                 lam_rep = lam.repeat_interleave(m, dim=0)
                 t_len = mid_frames.shape[1]
                 roll_step = max(1, t_len // (m + 1))
+                # Pre-sample independent SpecAugment-style channel notch masks per virtual recording (shared across prefix)
+                ch_mask: torch.Tensor | None = None
+                if self.p.channel_mask_ratio > 0.0:
+                    d_ch = mid_frames.shape[2]
+                    n_mask = max(1, int(round(d_ch * float(self.p.channel_mask_ratio))))
+                    ch_mask = torch.ones((used, 1, d_ch), device=device, dtype=mid_frames.dtype)
+                    starts = torch.randint(0, max(1, d_ch - n_mask + 1), (used,), device=device)
+                    for idx_r in range(used):
+                        st_c = int(starts[idx_r].item())
+                        ch_mask[idx_r, :, st_c : st_c + n_mask] = 0.0
 
             def _blend_layer(h: torch.Tensor) -> torch.Tensor:
                 ha = h[a_rep]
                 hb = h[b_rep]
-                # Apply distinct temporal rolls to recordings r = 1..M-1 so frame dynamics differ per session
-                if m > 1 and t_len > 2:
+                if self.p.disjoint_halves and m > 1 and t_len >= 4:
+                    # Non-overlapping temporal slices per recording r so M recordings contain disjoint phonetic segments
+                    half = t_len // m
+                    ha_parts, hb_parts = [], []
+                    for idx_r in range(used):
+                        r = idx_r % m
+                        s0 = r * half
+                        s1 = t_len if r == m - 1 else (r + 1) * half
+                        seg_a = ha[idx_r, s0:s1]
+                        seg_b = hb[idx_r, s0:s1]
+                        reps = (t_len + seg_a.shape[0] - 1) // seg_a.shape[0]
+                        ha_parts.append(seg_a.repeat(reps, 1)[:t_len])
+                        hb_parts.append(seg_b.repeat(reps, 1)[:t_len])
+                    ha = torch.stack(ha_parts, dim=0)
+                    hb = torch.stack(hb_parts, dim=0)
+                elif m > 1 and t_len > 2:
                     ha_parts, hb_parts = [], []
                     for idx_r in range(used):
                         r = idx_r % m
@@ -550,6 +611,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
                     ha = torch.stack(ha_parts, dim=0)
                     hb = torch.stack(hb_parts, dim=0)
                 blended = lam_rep * ha + (1.0 - lam_rep) * hb
+                if ch_mask is not None and blended.shape[2] == ch_mask.shape[2]:
+                    blended = blended * ch_mask.to(dtype=blended.dtype)
                 if used < bsz:
                     blended = torch.cat([blended, h[used:]], dim=0)
                 return blended
@@ -632,12 +695,10 @@ class SessionShiftDiffusion(SyntheticGenerator):
         v_emb = shifted_emb[:used]  # (K_virt * M, D_emb)
         v_labels = torch.arange(k_virt, device=shifted_emb.device, dtype=torch.long).repeat_interleave(m)
 
-        # Exact aligned virtual speaker prototypes: normalized mean of the M multi-session acoustic embeddings
+        # Exact L2-normalized per-recording embeddings (K_virt, M, D_emb)
         v_unit = F.normalize(v_emb.float(), dim=1).view(k_virt, m, -1)
         proto = F.normalize(v_unit.detach().mean(dim=1), dim=1)  # (K_virt, D_emb)
 
-        # Cross-session multi-recording invariance pull (stop-grad mean anchor -> pulls all M recordings together)
-        intra_cos = (v_unit * proto.unsqueeze(1)).sum(dim=-1)  # (K_virt, M)
         # Pairwise cross-session cosine (recording 0 vs recording 1 of same virtual speaker)
         xvid_cos = (v_unit[:, 0] * v_unit[:, 1]).sum(dim=-1)
         with torch.no_grad():
@@ -649,6 +710,32 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 self._epoch_metrics_sum[k] = self._epoch_metrics_sum.get(k, 0.0) + v
             self._epoch_metrics_count += 1
 
+        if self.p.cross_session_proto:
+            # Leave-one-out L2-normalized cross-session prototypes: recording r targets the L2-normalized
+            # detached mean of the OTHER M-1 recordings (for M=2: v_0 -> norm(v_1.detach()), v_1 -> norm(v_0.detach())).
+            # Eliminates self-leakage in AM-Softmax so am_loss_syn carries genuine cross-session gradient.
+            sum_all = v_unit.detach().sum(dim=1, keepdim=True)  # (K_virt, 1, D)
+            loo_targets = F.normalize(sum_all - v_unit.detach(), dim=-1)  # (K_virt, M, D), explicit L2 norm
+            cross_cos = (v_unit * loo_targets).sum(dim=-1)  # (K_virt, M)
+            inv_loss = (
+                float(self.p.invariance_weight) * (1.0 - cross_cos).mean()
+                if self.p.invariance_weight > 0.0
+                else shifted_emb.new_zeros(())
+            )
+            k_labels = torch.arange(k_virt, device=shifted_emb.device, dtype=torch.long)
+            v_views = v_emb.view(k_virt, m, -1)
+            batches = [
+                SyntheticBatch(
+                    embeddings=v_views[:, r, :].contiguous(),
+                    labels=k_labels,
+                    class_weights=loo_targets[:, r, :].t().contiguous().to(dtype=real_classifier_weights.dtype),
+                )
+                for r in range(m)
+            ]
+            return batches, inv_loss
+
+        # Legacy mean-centroid prototype path (cross_session_proto=False)
+        intra_cos = (v_unit * proto.unsqueeze(1)).sum(dim=-1)  # (K_virt, M)
         inv_loss = (
             float(self.p.invariance_weight) * (1.0 - intra_cos).mean()
             if self.p.invariance_weight > 0.0
