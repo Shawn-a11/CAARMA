@@ -1,0 +1,20 @@
+# Layer-3 Pre-Pooling Multi-Session Acoustic Virtual Speakers (alpha-capped sweet-spot run).
+# Controlled single-factor refinement of vox1_full_prepool_virtual_spk (25176076):
+#   25176076 peaked at Ep 17 (alpha_eff=0.60, Best EER=3.144%, minDCF_1e2=0.2970, erank=77.25)
+#   and bounced at Ep 18 when alpha ramped to 1.0 (3.412%), while still achieving all-time best
+#   Last-5 Mean (3.307%), SWA-5 EER (3.051%), and Ep 29 erank (78.05).
+# Capping shift_scale=0.55 (Ep 16: 0.22 -> Ep 17..29: 0.55) keeps injection in the exact Ep 17
+# sweet spot (shift/feat ~ 0.10, virt_xvid_cos ~ 0.74) to suppress single-epoch oscillation and
+# push unaveraged Single Best EER cleanly below B0 (3.111%).
+
+base: vox1_full_prepool_virtual_spk.yaml
+name: vox1_full_prepool_virtual_spk_s055
+
+generator:
+  params:
+    shift_scale: 0.55
+    ramp_epochs: 1
+    ramp_start_scale: 0.4
+
+output:
+  title: vox1_full_prepool_virtual_spk_s055
