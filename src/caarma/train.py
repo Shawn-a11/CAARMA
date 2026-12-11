@@ -349,10 +349,14 @@ class CaarmaTask(LightningModule):
         self.encoder.eval()
         summaries, labels, video_ids = [], [], []
         use_cuda_amp = self.device.type == "cuda"
+        include_log_std = bool(getattr(self.generator, "affine_film", False))
         with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_cuda_amp):
             for batch in loader:
                 feat = self.features(batch["waveform"].to(self.device, non_blocking=True))
-                summaries.append(self.encoder.extract_mid_summary(feat, layer_idx).float())
+                if include_log_std:
+                    summaries.append(self.encoder.extract_mid_summary(feat, layer_idx, include_log_std=True).float())
+                else:
+                    summaries.append(self.encoder.extract_mid_summary(feat, layer_idx).float())
                 labels.append(torch.as_tensor(batch["mapped_id"]).to(self.device))
                 v_hashes = [extract_video_hash(p) for p in batch["path"]]
                 video_ids.append(torch.tensor(v_hashes, dtype=torch.long, device=self.device))

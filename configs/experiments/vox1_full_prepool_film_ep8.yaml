@@ -1,0 +1,36 @@
+# Layer-3 Pre-Pooling AdaIN/FiLM Multi-Session Acoustic Virtual Speakers — Ep 8 Early Intervention.
+# Strictly preserves caarma_3p11.yaml's exact LR schedule (lr=2e-3, decay_after_epoch=16, gamma=0.5)
+# so any unaveraged Single Best EER drop below 3.09% attributes cleanly to AdaIN/FiLM + Ep 8 timing:
+#   1. affine_film=true (512-D Conditional OT-CFM predicting joint [delta_mu, delta_log_std] at block l=2,
+#      clamped to [-0.7, 0.7] on alpha * delta_log_std) — bypasses upper LayerNorm shift cancellation and
+#      directly stresses both mean and std branches of Attentive Statistics Pooling (ASP).
+#   2. fit_epoch=8, refit_every_epochs=4, shift_scale=0.55, ramp_epochs=2, ramp_start_scale=0.2727
+#      (linear warmup alpha: 0.15 at Ep 8 -> 0.35 at Ep 9 -> 0.55 cap from Ep 10..29) in the high-LR window.
+#   3. Keeps revived L2 leave-one-out cross-session prototypes (25183646: 2.943% SWA-5), disjoint halves,
+#      12% channel masking, decoupled real softmax, and synthetic.weight=0.07.
+
+base: vox1_full_prepool_virtual_spk_xproto.yaml
+name: vox1_full_prepool_film_ep8
+
+generator:
+  params:
+    fit_epoch: 8
+    refit_every_epochs: 4
+    affine_film: true
+    log_std_clamp: 0.7
+    shift_scale: 0.55
+    ramp_epochs: 2
+    ramp_start_scale: 0.2727
+    invariance_weight: 0.05
+    cross_session_proto: true
+    disjoint_halves: true
+    channel_mask_ratio: 0.12
+
+synthetic:
+  weight: 0.07
+  shared_softmax: true
+  shared_start_epoch: 8
+  decoupled_real_softmax: true
+
+output:
+  title: vox1_full_prepool_film_ep8

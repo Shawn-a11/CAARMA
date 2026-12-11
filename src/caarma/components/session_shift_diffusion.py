@@ -135,6 +135,8 @@ class SessionShiftDiffusionParams:
     cross_session_proto: bool = False
     disjoint_halves: bool = False
     channel_mask_ratio: float = 0.0
+    affine_film: bool = False
+    log_std_clamp: float = 0.7
     seed: int = 42
 
     def check(self) -> None:
@@ -162,6 +164,8 @@ class SessionShiftDiffusionParams:
             raise ConfigError("generator/session_shift_diffusion: slerp_range must satisfy 0 < low <= high < 1")
         if not 0.0 <= self.channel_mask_ratio < 0.8:
             raise ConfigError("generator/session_shift_diffusion: channel_mask_ratio must lie in [0, 0.8)")
+        if not 0.0 < self.log_std_clamp <= 2.0:
+            raise ConfigError("generator/session_shift_diffusion: log_std_clamp must lie in (0, 2.0]")
 
 
 @register("generator", "session_shift_diffusion")
@@ -176,6 +180,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
         super().__init__()
         self.p = params
         self.mid_dim = int(mid_dim)
+        self.affine_film = bool(params.affine_film)
+        self.stat_dim = self.mid_dim * 2 if self.affine_film else self.mid_dim
         self.layer_idx = int(params.layer_idx)
         self.fit_epoch = int(params.fit_epoch)
         self.virtual_speakers = bool(params.virtual_speakers)
@@ -311,6 +317,10 @@ class SessionShiftDiffusion(SyntheticGenerator):
             "real_shift_norm_std": round(float(deltas.norm(dim=1).std().item()), 4),
             "real_shift_to_feat_norm_ratio": round(real_shift_norm_mean / max(feat_norm_mean, 1e-8), 4),
         }
+        if self.affine_film:
+            d_half = int(s_cpu.shape[1]) // 2
+            stats["real_dmu_norm_mean"] = round(float(deltas[:, :d_half].norm(dim=1).mean().item()), 4)
+            stats["real_dlogstd_norm_mean"] = round(float(deltas[:, d_half:].norm(dim=1).mean().item()), 4)
         return src, deltas, spk_means_t, stats
 
     def fit_sessions(
@@ -320,7 +330,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
         device = summaries.device
         src_all, delta_all, spk_means_t, record = self._build_session_pairs(summaries, labels, video_ids)
         dim = int(src_all.shape[1])
-        self.mid_dim = dim
+        self.stat_dim = dim
+        self.mid_dim = dim // 2 if self.affine_film else dim
 
         # Hold out 5% pairs for honest generative fidelity audit (MMD^2 & norm match)
         gen = torch.Generator().manual_seed(self.p.seed + 17 + self._current_epoch * 31)
@@ -418,7 +429,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
         return state, record
 
     def empty_state(self, dim: int, num_speakers: int, device: torch.device) -> dict[str, torch.Tensor]:
-        d = int(self.mid_dim)
+        d = int(self.stat_dim)
         state: dict[str, torch.Tensor] = {
             "s_mean": torch.empty(d, device=device, dtype=torch.float32),
             "s_std": torch.empty(d, device=device, dtype=torch.float32),
@@ -438,11 +449,12 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
     def load_state(self, state: dict[str, torch.Tensor]) -> None:
         cloned = {k: v.detach().clone().float() for k, v in state.items()}
-        self.mid_dim = int(cloned["s_mean"].shape[0])
+        self.stat_dim = int(cloned["s_mean"].shape[0])
+        self.mid_dim = self.stat_dim // 2 if self.affine_film else self.stat_dim
         self._runtime["state"] = cloned
         self._runtime["device"] = cloned["s_mean"].device
         if self.p.mode == "cfm":
-            mlp = _CondFlowMLP(dim=self.mid_dim, hidden=self.p.hidden).to(cloned["s_mean"].device)
+            mlp = _CondFlowMLP(dim=self.stat_dim, hidden=self.p.hidden).to(cloned["s_mean"].device)
             sd = {k[len("cfm."):]: v for k, v in cloned.items() if k.startswith("cfm.")}
             mlp.load_state_dict(sd, strict=True)
             mlp.eval()
@@ -462,6 +474,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
             return None
         return {
             "mid_dim": self.mid_dim,
+            "stat_dim": self.stat_dim,
             "tensors": {k: v.detach().cpu() for k, v in st.items()},
         }
 
@@ -469,6 +482,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
         if state is None:
             return
         self.mid_dim = int(state.get("mid_dim", self.mid_dim))
+        self.stat_dim = int(state.get("stat_dim", self.mid_dim * 2 if self.affine_film else self.mid_dim))
         tensors = {k: v.to(device) for k, v in state["tensors"].items()}
         self.load_state(tensors)
 
@@ -619,13 +633,19 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
             xs_blend = _blend_layer(mid_frames)
             with torch.no_grad():
-                cond_s = xs_blend.detach().float().mean(dim=1)
+                f_fp32 = xs_blend.detach().float()
+                if self.affine_film:
+                    mu_c = f_fp32.mean(dim=1)
+                    log_std_c = f_fp32.std(dim=1, unbiased=False).clamp(min=1e-4).log()
+                    cond_s = torch.cat([mu_c, log_std_c], dim=-1)
+                else:
+                    cond_s = f_fp32.mean(dim=1)
                 if self.p.mode == "cfm":
                     mlp: _CondFlowMLP = self._runtime["cfm"]  # type: ignore[assignment]
                     s_norm = (cond_s - st["s_mean"]) / st["s_std"]
                     delta_sess = self._integrate_cfm(mlp, s_norm, st["d_std"], device)
                 elif self.p.mode == "gaussian":
-                    z = torch.randn(bsz, self.mid_dim, device=device, dtype=torch.float32)
+                    z = torch.randn(bsz, self.stat_dim, device=device, dtype=torch.float32)
                     delta_sess = z @ st["cov_chol"].t()
                 else:
                     bank = st["real_bank"]
@@ -636,8 +656,18 @@ class SessionShiftDiffusion(SyntheticGenerator):
                     mask = (torch.rand(bsz, 1, device=device) < self.p.apply_prob).float()
                     delta_sess = delta_sess * mask
 
-                shift_norm = float(delta_sess.norm(dim=1).mean().item())
                 feat_norm = float(mid_frames.detach().float().norm(dim=-1).mean().item())
+                if self.affine_film:
+                    d_ch = mid_frames.shape[2]
+                    d_mu = delta_sess[:, :d_ch]
+                    clamp_lim = float(self.p.log_std_clamp)
+                    d_log_std = delta_sess[:, d_ch:].clamp(-clamp_lim, clamp_lim)
+                    gamma = torch.exp(d_log_std)
+                    shift_norm = float(d_mu.norm(dim=1).mean().item())
+                    self._last_metrics["film_gamma_mean"] = float(gamma.mean().item())
+                    self._last_metrics["film_gamma_std"] = float(gamma.std().item())
+                else:
+                    shift_norm = float(delta_sess.norm(dim=1).mean().item())
                 self._last_metrics["shift_norm"] = shift_norm
                 self._last_metrics["feat_norm"] = feat_norm
                 self._last_metrics["shift_to_feat_ratio"] = shift_norm / max(feat_norm, 1e-8)
@@ -648,20 +678,39 @@ class SessionShiftDiffusion(SyntheticGenerator):
                     "m": torch.tensor(m, device=device),
                 }
 
-            xs_shifted = xs_blend + delta_sess.unsqueeze(1).to(dtype=mid_frames.dtype, device=device)
+            if self.affine_film:
+                # Identity-preserving AdaIN / FiLM modulation along time per channel:
+                #   H_tilde = exp(clamp(alpha * d_log_std, -0.7, 0.7)) * (H - mu_t) + mu_t + alpha * d_mu
+                # Exact identity at alpha=0; target mean = mu_t + alpha*d_mu; target std = sigma_t * exp(d_log_std).
+                # Modulates per-channel variance so upper Conformer LayerNorm cannot cancel it and directly
+                # stresses both mean and std branches of Attentive Statistics Pooling (ASP).
+                mu_live = xs_blend.mean(dim=1, keepdim=True)
+                xs_shifted = (
+                    gamma.unsqueeze(1).to(dtype=mid_frames.dtype, device=device) * (xs_blend - mu_live)
+                    + mu_live
+                    + d_mu.unsqueeze(1).to(dtype=mid_frames.dtype, device=device)
+                )
+            else:
+                xs_shifted = xs_blend + delta_sess.unsqueeze(1).to(dtype=mid_frames.dtype, device=device)
             if prefix_out is not None and len(prefix_out) > 1:
                 prefix_shifted = [_blend_layer(h) for h in prefix_out[:-1]]
                 return {"xs_shifted": xs_shifted, "prefix_shifted": prefix_shifted}
             return xs_shifted - mid_frames
 
         with torch.no_grad():
-            cond_s = mid_frames.detach().float().mean(dim=1)  # (B, D)
+            f_fp32 = mid_frames.detach().float()
+            if self.affine_film:
+                mu_c = f_fp32.mean(dim=1)
+                log_std_c = f_fp32.std(dim=1, unbiased=False).clamp(min=1e-4).log()
+                cond_s = torch.cat([mu_c, log_std_c], dim=-1)
+            else:
+                cond_s = f_fp32.mean(dim=1)  # (B, D)
             if self.p.mode == "cfm":
                 mlp: _CondFlowMLP = self._runtime["cfm"]  # type: ignore[assignment]
                 s_norm = (cond_s - st["s_mean"]) / st["s_std"]
                 delta_sess = self._integrate_cfm(mlp, s_norm, st["d_std"], device)
             elif self.p.mode == "gaussian":
-                z = torch.randn(bsz, self.mid_dim, device=device, dtype=torch.float32)
+                z = torch.randn(bsz, self.stat_dim, device=device, dtype=torch.float32)
                 delta_sess = z @ st["cov_chol"].t()
             else:
                 bank = st["real_bank"]
@@ -674,13 +723,34 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 delta_sess = delta_sess * mask
 
             self._last_virt_meta = None
-            shift_norm = float(delta_sess.norm(dim=1).mean().item())
             feat_norm = float(mid_frames.detach().float().norm(dim=-1).mean().item())
+            if self.affine_film:
+                d_ch = mid_frames.shape[2]
+                d_mu = delta_sess[:, :d_ch]
+                clamp_lim = float(self.p.log_std_clamp)
+                d_log_std = delta_sess[:, d_ch:].clamp(-clamp_lim, clamp_lim)
+                gamma = torch.exp(d_log_std)
+                shift_norm = float(d_mu.norm(dim=1).mean().item())
+                self._last_metrics["film_gamma_mean"] = float(gamma.mean().item())
+                self._last_metrics["film_gamma_std"] = float(gamma.std().item())
+            else:
+                shift_norm = float(delta_sess.norm(dim=1).mean().item())
             self._last_metrics["shift_norm"] = shift_norm
             self._last_metrics["feat_norm"] = feat_norm
             self._last_metrics["shift_to_feat_ratio"] = shift_norm / max(feat_norm, 1e-8)
             self._last_metrics["shift_scale_eff"] = float(scale)
-            return delta_sess.detach()
+
+        if self.affine_film:
+            mu_live = mid_frames.mean(dim=1, keepdim=True)
+            xs_shifted = (
+                gamma.unsqueeze(1).to(dtype=mid_frames.dtype, device=device) * (mid_frames - mu_live)
+                + mu_live
+                + d_mu.unsqueeze(1).to(dtype=mid_frames.dtype, device=device)
+            )
+            if prefix_out is not None and len(prefix_out) > 1:
+                return {"xs_shifted": xs_shifted, "prefix_shifted": list(prefix_out[:-1])}
+            return xs_shifted - mid_frames
+        return delta_sess.detach()
 
     def build_virtual_batch(
         self, shifted_emb: torch.Tensor, real_classifier_weights: torch.Tensor

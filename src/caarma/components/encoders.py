@@ -64,10 +64,17 @@ class MFAConformer(SpeakerEncoder):
             prefix_out.append(xs)
         return xs, prefix_out, chunk_masks, pos_emb, mask_pad
 
-    def extract_mid_summary(self, features: torch.Tensor, layer_idx: int) -> torch.Tensor:
-        """Return temporal-mean mid-layer representation s(H^(l)) of shape (B, D) in float32."""
+    def extract_mid_summary(
+        self, features: torch.Tensor, layer_idx: int, *, include_log_std: bool = False
+    ) -> torch.Tensor:
+        """Return temporal-mean mid-layer representation (B, D), or [mean, log_std] (B, 2D) for AdaIN/FiLM."""
         xs, _, _, _, _ = self._run_prefix(features, layer_idx)
-        return xs.mean(dim=1).float()
+        xs_f = xs.float()
+        mu = xs_f.mean(dim=1)
+        if not include_log_std:
+            return mu
+        log_std = xs_f.std(dim=1, unbiased=False).clamp(min=1e-4).log()
+        return torch.cat([mu, log_std], dim=-1)
 
     def forward_with_mid_shift(self, features: torch.Tensor, layer_idx: int, shift_fn):
         """Run clean + pre-pooling shifted branches sharing blocks 0..layer_idx and a single 2B tail forward.

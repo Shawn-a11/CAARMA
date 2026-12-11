@@ -422,6 +422,93 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertIsNotNone(mid_frames.grad)
         self.assertIsNotNone(prefix0.grad)
 
+    def test_adain_film_512d_fit_ddp_broadcast_and_modulation(self):
+        import math
+
+        import torch
+
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+
+        torch.manual_seed(31)
+        dim, emb_dim, n_spk = 16, 24, 12
+        # Summaries are [mu, log_std] of shape (N, 2*dim)
+        summaries, labels, vids = [], [], []
+        for spk in range(n_spk):
+            base_mu = torch.randn(dim) * 1.2
+            base_ls = torch.randn(dim) * 0.2
+            for v in range(3):
+                d_mu = torch.randn(dim) * 0.3
+                d_ls = torch.randn(dim) * 0.25
+                for _ in range(2):
+                    summaries.append(torch.cat([base_mu + d_mu + torch.randn(dim) * 0.05,
+                                                base_ls + d_ls + torch.randn(dim) * 0.05]))
+                    labels.append(spk)
+                    vids.append(spk * 100 + v)
+        s_t = torch.stack(summaries)
+        y_t = torch.tensor(labels, dtype=torch.long)
+        v_t = torch.tensor(vids, dtype=torch.long)
+
+        params = SessionShiftDiffusionParams(
+            layer_idx=2,
+            mode="cfm",
+            fit_epoch=8,
+            refit_every_epochs=4,
+            hidden=64,
+            cfm_steps=60,
+            cfm_batch=32,
+            sample_steps=4,
+            shift_scale=0.55,
+            ramp_epochs=2,
+            ramp_start_scale=0.2727,
+            invariance_weight=0.05,
+            virtual_speakers=True,
+            sessions_per_virtual=2,
+            slerp_range=(0.3, 0.7),
+            cross_session_proto=True,
+            disjoint_halves=True,
+            channel_mask_ratio=0.12,
+            affine_film=True,
+            log_std_clamp=0.7,
+            seed=19,
+        )
+        gen = SessionShiftDiffusion(params, mid_dim=dim)
+        self.assertEqual(gen.stat_dim, 2 * dim)
+        gen.on_epoch_start(8, torch.empty(1))
+        self.assertAlmostEqual(gen._effective_scale(), 0.15, places=3)
+        gen.on_epoch_start(9, torch.empty(1))
+        self.assertAlmostEqual(gen._effective_scale(), 0.35, places=3)
+        gen.on_epoch_start(10, torch.empty(1))
+        self.assertAlmostEqual(gen._effective_scale(), 0.55, places=3)
+
+        state, rec = gen.fit_sessions(s_t, y_t, v_t)
+        self.assertIn("real_dmu_norm_mean", rec)
+        self.assertIn("real_dlogstd_norm_mean", rec)
+        # Exact DDP shape parity between rank-0 fit_sessions and rank-1..3 empty_state
+        empty = gen.empty_state(emb_dim, n_spk, torch.device("cpu"))
+        self.assertEqual(set(empty.keys()), set(state.keys()))
+        for k in state:
+            self.assertEqual(tuple(empty[k].shape), tuple(state[k].shape), f"shape mismatch on {k}")
+
+        gen2 = SessionShiftDiffusion(params, mid_dim=dim)
+        gen2.load_state(state)
+        gen2.on_epoch_start(8, torch.empty(1))
+        gen2.begin_batch(8, 0, 0, {"mapped_id": torch.arange(8)})
+        mid_frames = torch.randn(8, 16, dim, requires_grad=True)
+        prefix0 = torch.randn(8, 16, dim, requires_grad=True)
+        out = gen2.make_mid_shift(mid_frames, prefix_out=[prefix0, mid_frames])
+        self.assertIsInstance(out, dict)
+        assert isinstance(out, dict)
+        self.assertEqual(tuple(out["xs_shifted"].shape), (8, 16, dim))
+        self.assertTrue(torch.isfinite(out["xs_shifted"]).all())
+        m = gen2.batch_metrics() or {}
+        self.assertIn("film_gamma_mean", m)
+        self.assertGreaterEqual(m["film_gamma_mean"], math.exp(-0.7) - 1e-3)
+        self.assertLessEqual(m["film_gamma_mean"], math.exp(0.7) + 1e-3)
+        with torch.autograd.set_detect_anomaly(True):
+            (out["xs_shifted"].pow(2).mean() + out["prefix_shifted"][0].pow(2).mean()).backward()
+        self.assertIsNotNone(mid_frames.grad)
+        self.assertIsNotNone(prefix0.grad)
+
 
 if __name__ == "__main__":
     unittest.main()
