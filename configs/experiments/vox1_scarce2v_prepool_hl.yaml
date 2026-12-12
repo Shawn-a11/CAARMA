@@ -1,0 +1,29 @@
+# Scarce-session VoxCeleb1 (1,211 speakers x max 2 videos/speaker): Pre-Pooling AdaIN Flow + Cosine LR.
+# Branches from vox1_scarce2v_b0 checkpoints/before_ep16.ckpt, inheriting the exact same LR schedule
+# (peak lr=2e-3 across Ep 16..31, cosine decay 1e-3 -> 1e-5 over Ep 32..59).
+base: vox1_full_prepool_high_leverage.yaml
+name: vox1_scarce2v_prepool_hl
+
+data:
+  batch_size: 200
+  num_workers: 8
+
+generator:
+  params:
+    fit_epoch: 16
+    refit_every_epochs: 8
+    ramp_epochs: 4
+
+optim:
+  warmup_steps: 250
+  decay_after_epoch: 32
+  cosine_start_epoch: 32
+  min_lr: 1.0e-5
+  epochs: 60
+
+compute:
+  devices: 1
+
+output:
+  title: vox1_scarce2v_prepool_hl
+  save_top_k: 1

@@ -65,6 +65,55 @@ def recommend_warmup_steps(
     return steps_per_epoch, warmup_steps
 
 
+def _collect_speaker_files(
+    spk_dir: Path,
+    extensions: set[str],
+    *,
+    max_videos_per_speaker: int | None,
+    min_videos_per_speaker: int,
+    seed: int,
+    spk: str,
+) -> tuple[list[str], int]:
+    """Collect sorted audio files for one speaker, optionally subsampling up to ``max_videos_per_speaker`` video dirs."""
+    if max_videos_per_speaker is None and min_videos_per_speaker <= 1:
+        files: list[str] = []
+        for root_dir, _, filenames in os.walk(spk_dir):
+            for fn in filenames:
+                if os.path.splitext(fn)[1].lower() in extensions:
+                    files.append(os.path.join(root_dir, fn))
+        files.sort()
+        vid_count = sum(1 for d in spk_dir.iterdir() if d.is_dir())
+        return files, vid_count
+
+    video_files: list[tuple[str, list[str]]] = []
+    for entry in sorted(spk_dir.iterdir()):
+        if not entry.is_dir():
+            continue
+        vfiles: list[str] = []
+        for root_dir, _, filenames in os.walk(entry):
+            for fn in filenames:
+                if os.path.splitext(fn)[1].lower() in extensions:
+                    vfiles.append(os.path.join(root_dir, fn))
+        if vfiles:
+            vfiles.sort()
+            video_files.append((entry.name, vfiles))
+
+    if len(video_files) < min_videos_per_speaker:
+        raise ValueError(
+            f"Speaker {spk} has only {len(video_files)} non-empty video dirs (< min_videos_per_speaker={min_videos_per_speaker})"
+        )
+
+    chosen = video_files
+    if max_videos_per_speaker is not None and len(video_files) > max_videos_per_speaker:
+        rng = random.Random(f"{seed}:{spk}")
+        chosen_idx = set(rng.sample(range(len(video_files)), max_videos_per_speaker))
+        chosen = [video_files[i] for i in sorted(chosen_idx)]
+
+    files = [path for _, vfiles in chosen for path in vfiles]
+    files.sort()
+    return files, len(chosen)
+
+
 def build_subset_manifest(
     dev_root: Path,
     trial_path: Path,
@@ -73,12 +122,18 @@ def build_subset_manifest(
     num_speakers: int = 300,
     seed: int = 42,
     global_batch_size: int = 200,
+    max_videos_per_speaker: int | None = None,
+    min_videos_per_speaker: int = 1,
     extensions: tuple[str, ...] = (".wav", ".m4a"),
 ) -> dict:
     if not dev_root.is_dir():
         raise FileNotFoundError(f"dev_root not found: {dev_root}")
     if not trial_path.is_file():
         raise FileNotFoundError(f"trial_path not found: {trial_path}")
+    if max_videos_per_speaker is not None and max_videos_per_speaker < 1:
+        raise ValueError(f"max_videos_per_speaker must be >= 1, got {max_videos_per_speaker}")
+    if min_videos_per_speaker < 1:
+        raise ValueError(f"min_videos_per_speaker must be >= 1, got {min_videos_per_speaker}")
 
     test_speakers = parse_trial_speakers(trial_path)
     if not test_speakers:
@@ -89,16 +144,20 @@ def build_subset_manifest(
 
     rows: list[tuple[str, int]] = []
     ext_set = {e.lower() for e in extensions}
+    total_videos_selected = 0
     for label, spk in enumerate(chosen_speakers):
         spk_dir = dev_root / spk
-        files: list[str] = []
-        for root_dir, _, filenames in os.walk(spk_dir):
-            for fn in filenames:
-                if os.path.splitext(fn)[1].lower() in ext_set:
-                    files.append(os.path.join(root_dir, fn))
-        files.sort()
+        files, n_vids = _collect_speaker_files(
+            spk_dir,
+            ext_set,
+            max_videos_per_speaker=max_videos_per_speaker,
+            min_videos_per_speaker=min_videos_per_speaker,
+            seed=seed,
+            spk=spk,
+        )
         if not files:
             raise ValueError(f"Speaker {spk} under {dev_root} has 0 audio files")
+        total_videos_selected += n_vids
         for path in files:
             rows.append((path, label))
 
@@ -115,6 +174,10 @@ def build_subset_manifest(
         "out_csv": str(out_csv),
         "available_dev_speakers": len(all_spk_dirs),
         "selected_speakers": len(chosen_speakers),
+        "max_videos_per_speaker": max_videos_per_speaker,
+        "min_videos_per_speaker": int(min_videos_per_speaker),
+        "total_videos_selected": int(total_videos_selected),
+        "avg_videos_per_speaker": round(total_videos_selected / max(1, len(chosen_speakers)), 2),
         "test_speakers_checked": len(test_speakers),
         "overlap_count": 0,
         "utterances": len(rows),
@@ -138,6 +201,8 @@ def main() -> None:
     parser.add_argument("--num-speakers", type=int, default=300)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--global-batch-size", type=int, default=200)
+    parser.add_argument("--max-videos-per-speaker", type=int, default=None)
+    parser.add_argument("--min-videos-per-speaker", type=int, default=1)
     args = parser.parse_args()
     summary = build_subset_manifest(
         args.dev_root,
@@ -146,6 +211,8 @@ def main() -> None:
         num_speakers=args.num_speakers,
         seed=args.seed,
         global_batch_size=args.global_batch_size,
+        max_videos_per_speaker=args.max_videos_per_speaker,
+        min_videos_per_speaker=args.min_videos_per_speaker,
     )
     print(json.dumps(summary, indent=2))
 

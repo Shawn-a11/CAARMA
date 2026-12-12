@@ -67,6 +67,55 @@ class SessionShiftConfigSchemaTest(unittest.TestCase):
         self.assertNotEqual(run_hash(a), run_hash(b))
         self.assertNotEqual(run_hash(a), run_hash(c))
 
+    def test_build_vox1_subset_manifest_scarce_videos(self) -> None:
+        import csv
+        import tempfile
+        from pathlib import Path
+
+        from tools.build_vox1_subset_manifest import build_subset_manifest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dev_root = root / "dev"
+            for spk in ("id10001", "id10002"):
+                for vid in ("vidA", "vidB", "vidC", "vidD"):
+                    vdir = dev_root / spk / vid
+                    vdir.mkdir(parents=True, exist_ok=True)
+                    (vdir / "00001.wav").write_bytes(b"RIFF")
+                    (vdir / "00002.wav").write_bytes(b"RIFF")
+            trial = root / "veri_test.txt"
+            trial.write_text("1 id10999/v1/00001.wav id10999/v2/00002.wav\n")
+            out_a = root / "scarce_a.csv"
+            out_b = root / "scarce_b.csv"
+            sum_a = build_subset_manifest(
+                dev_root,
+                trial,
+                out_a,
+                num_speakers=2,
+                seed=42,
+                max_videos_per_speaker=2,
+                min_videos_per_speaker=2,
+            )
+            build_subset_manifest(
+                dev_root,
+                trial,
+                out_b,
+                num_speakers=2,
+                seed=42,
+                max_videos_per_speaker=2,
+                min_videos_per_speaker=2,
+            )
+            self.assertEqual(sum_a["total_videos_selected"], 4)
+            self.assertEqual(sum_a["utterances"], 8)
+            self.assertEqual(sum_a["avg_videos_per_speaker"], 2.0)
+            self.assertEqual(out_a.read_text(), out_b.read_text())
+            rows = list(csv.DictReader(out_a.open()))
+            per_spk_vids: dict[str, set[str]] = {}
+            for row in rows:
+                parts = Path(row["utt_paths"]).parts
+                per_spk_vids.setdefault(parts[-3], set()).add(parts[-2])
+            self.assertEqual({k: len(v) for k, v in per_spk_vids.items()}, {"id10001": 2, "id10002": 2})
+
 
 class SessionShiftRuntimeTest(unittest.TestCase):
     def setUp(self):

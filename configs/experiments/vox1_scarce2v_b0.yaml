@@ -1,0 +1,26 @@
+# Scarce-session VoxCeleb1 (1,211 speakers x max 2 videos/speaker): Fair B0 Pure MFA + Cosine LR.
+# ~16k-20k utterances (~90 steps/epoch at batch_size=200 on 1 GPU). Trains 60 epochs (~5,400 steps)
+# with cosine decay Ep 32->59 and auto-saves before_ep16.ckpt for symmetric branching.
+base: ../base/caarma_3p11.yaml
+name: vox1_scarce2v_b0
+
+data:
+  batch_size: 200
+  num_workers: 8
+
+generator: {name: none}
+critic: {name: none}
+
+optim:
+  warmup_steps: 250
+  decay_after_epoch: 32
+  cosine_start_epoch: 32
+  min_lr: 1.0e-5
+  epochs: 60
+
+compute:
+  devices: 1
+
+output:
+  title: vox1_scarce2v_b0
+  save_top_k: 1
