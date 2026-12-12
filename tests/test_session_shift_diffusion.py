@@ -815,6 +815,23 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         assert gen2._crp_state is not None
         self.assertEqual(gen2._crp_state.total_pair_visits, gen._crp_state.total_pair_visits)
 
+        # Deterministic DDP registry & pair_t consistency across independent ranks given same W
+        gen_rank0 = SessionShiftDiffusion(params, mid_dim=dim)
+        gen_rank1 = SessionShiftDiffusion(params, mid_dim=dim)
+        gen_rank0.on_epoch_start(0, loss_fn.W)
+        gen_rank1.on_epoch_start(0, loss_fn.W)
+        gen_rank0.load_state(state)
+        gen_rank1.load_state(state)
+        assert gen_rank0._crp_state is not None and gen_rank1._crp_state is not None
+        self.assertEqual(gen_rank0._crp_state.pair_col, gen_rank1._crp_state.pair_col)
+        gen_rank0.begin_batch(0, 0, 0, {"mapped_id": warm_labels})
+        gen_rank1.begin_batch(0, 0, 1, {"mapped_id": warm_labels})
+        gen_rank0.make_mid_shift(mid_warm.detach().clone().requires_grad_(True))
+        gen_rank1.make_mid_shift(mid_warm.detach().clone().requires_grad_(True))
+        shared_keys = set(gen_rank0._crp_state.pair_t) & set(gen_rank1._crp_state.pair_t)
+        for k in shared_keys:
+            self.assertEqual(gen_rank0._crp_state.pair_t[k], gen_rank1._crp_state.pair_t[k])
+
     def test_fixed_bank_scaling_and_exposure_gini_separation(self):
         import random
 

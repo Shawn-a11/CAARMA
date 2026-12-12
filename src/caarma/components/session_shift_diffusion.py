@@ -762,9 +762,12 @@ class SessionShiftDiffusion(SyntheticGenerator):
                             p_spk = int(partner_spk)
                             seen_batch_cols.add(int(col))
                             if key not in self._crp_state.pair_t:
-                                self._crp_state.pair_t[key] = float(
-                                    t_low + (t_high - t_low) * torch.rand((), device=device).item()
-                                )
+                                digest = hashlib.blake2b(
+                                    f"{int(self.p.seed)}:{tuple(sorted(int(v) for v in key))}".encode("utf-8"),
+                                    digest_size=8,
+                                ).digest()
+                                u_det = float(int.from_bytes(digest, "little")) / float(1 << 64)
+                                self._crp_state.pair_t[key] = float(t_low + (t_high - t_low) * u_det)
                             lam_canonical = float(self._crp_state.pair_t[key])
                             # Anchor pair_t to min(key) so {s, j} defines a single consistent voice
                             lam_val = lam_canonical if spk_a <= p_spk else (1.0 - lam_canonical)
