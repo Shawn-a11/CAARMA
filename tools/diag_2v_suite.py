@@ -33,9 +33,9 @@ for _p in (ROOT / "src", ROOT):
 from caarma.components.session_shift_diffusion import extract_video_hash  # noqa: E402
 from caarma.metrics import eer_with_threshold, effective_rank  # noqa: E402
 from tools.eval_acl_suite import (  # noqa: E402
-    exact_mcnemar_test,
     load_trials,
-    paired_bootstrap,
+    mcnemar_test,
+    paired_bootstrap_eer,
     score_checkpoint_on_trials,
 )
 
@@ -261,8 +261,17 @@ def run_fair_eval(args: argparse.Namespace) -> None:
         )
         b_npz = np.load(s_b0["scores_npz"])
         c_npz = np.load(s_ca["scores_npz"])
-        boot = paired_bootstrap(b_npz["labels"], b_npz["scores"], c_npz["scores"], resamples=args.resamples, seed=42)
-        mcn = exact_mcnemar_test(
+        boot = paired_bootstrap_eer(
+            b_npz["labels"],
+            b_npz["scores"],
+            c_npz["scores"],
+            cross_video_mask=b_npz["cross_video_mask"],
+            tau_a=float(b_npz["tau_eer"][0]),
+            tau_b=float(c_npz["tau_eer"][0]),
+            n_resamples=args.resamples,
+            seed=42,
+        )
+        mcn = mcnemar_test(
             b_npz["labels"], b_npz["scores"], float(b_npz["tau_eer"][0]),
             c_npz["scores"], float(c_npz["tau_eer"][0]),
         )
@@ -289,8 +298,17 @@ def run_fair_eval(args: argparse.Namespace) -> None:
         swa_cmp = {
             "b0": s_b0_swa,
             "cand": s_ca_swa,
-            "bootstrap": paired_bootstrap(b_npz["labels"], b_npz["scores"], c_npz["scores"], resamples=args.resamples, seed=42),
-            "mcnemar": exact_mcnemar_test(
+            "bootstrap": paired_bootstrap_eer(
+                b_npz["labels"],
+                b_npz["scores"],
+                c_npz["scores"],
+                cross_video_mask=b_npz["cross_video_mask"],
+                tau_a=float(b_npz["tau_eer"][0]),
+                tau_b=float(c_npz["tau_eer"][0]),
+                n_resamples=args.resamples,
+                seed=42,
+            ),
+            "mcnemar": mcnemar_test(
                 b_npz["labels"], b_npz["scores"], float(b_npz["tau_eer"][0]),
                 c_npz["scores"], float(c_npz["tau_eer"][0]),
             ),
