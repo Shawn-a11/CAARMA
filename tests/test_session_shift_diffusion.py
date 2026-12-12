@@ -268,6 +268,22 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertGreater(high_grad, 0.0)
         self.assertGreater(pool_grad, 0.0)
 
+        # Variable-length dict output with valid_lengths masks upper Conformer + ASP pooling cleanly
+        enc.zero_grad(set_to_none=True)
+        _, shifted_vl = enc.forward_with_mid_shift(
+            feat,
+            layer_idx=1,
+            shift_fn=lambda xs, prefix_out: {
+                "xs_shifted": xs + 0.1,
+                "prefix_shifted": [h + 0.05 for h in prefix_out[:-1]],
+                "valid_lengths": torch.tensor([xs.shape[1], max(2, xs.shape[1] // 2), max(2, xs.shape[1] // 3)], device=xs.device),
+            },
+        )
+        assert shifted_vl is not None
+        self.assertTrue(torch.isfinite(shifted_vl).all())
+        shifted_vl.pow(2).mean().backward()
+        self.assertGreater(sum(p.grad.abs().sum().item() for p in enc.net.pooling.parameters() if p.grad is not None), 0.0)
+
     def test_layer3_prepool_multi_session_virtual_speakers_end_to_end(self):
         import torch
         import torch.nn.functional as F
@@ -640,6 +656,21 @@ class SessionShiftRuntimeTest(unittest.TestCase):
 
         out = gen.make_mid_shift(mid_frames, prefix_out=[prefix0, mid_frames])
         assert isinstance(out, dict)
+        self.assertIn("valid_lengths", out)
+        vl = out["valid_lengths"]
+        assert isinstance(vl, torch.Tensor)
+        for idx_r in range(9):
+            v_i = int(vl[idx_r].item())
+            if idx_r % 3 == 0:
+                self.assertEqual(v_i, 24)
+            else:
+                self.assertTrue(2 <= v_i <= 12)
+                self.assertEqual(float(out["xs_shifted"][idx_r, v_i:].abs().max().item()), 0.0)  # type: ignore[index]
+                self.assertEqual(float(out["prefix_shifted"][0][idx_r, v_i:].abs().max().item()), 0.0)  # type: ignore[index]
+        with torch.autograd.set_detect_anomaly(True):
+            out["xs_shifted"].pow(2).mean().backward(retain_graph=True)  # type: ignore[union-attr]
+        self.assertIsNotNone(mid_frames.grad)
+        self.assertTrue(torch.isfinite(mid_frames.grad).all())
         shifted_emb = torch.randn(9, emb_dim, requires_grad=True)
         real_emb = torch.randn(9, emb_dim, requires_grad=True)
         virt_batches, inv_loss = gen.build_virtual_batch(shifted_emb, loss_fn.W)

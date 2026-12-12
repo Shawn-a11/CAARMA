@@ -110,11 +110,22 @@ class MFAConformer(SpeakerEncoder):
                 shifted_out = bn_mod(pooled[bsz:])
             return torch.cat([clean_out, shifted_out], dim=0)
 
-        def _finish(all_outs: list[torch.Tensor], split_bn_bsz: Optional[int] = None) -> torch.Tensor:
+        def _finish(
+            all_outs: list[torch.Tensor],
+            split_bn_bsz: Optional[int] = None,
+            valid_lengths: Optional[torch.Tensor] = None,
+        ) -> torch.Tensor:
             cat = torch.cat(all_outs, dim=-1)
             if conf.normalize_before:
                 cat = conf.after_norm(cat)
-            pooled = self.net.pooling(cat.permute(0, 2, 1))
+            if valid_lengths is not None and split_bn_bsz is not None:
+                t_max = max(1, cat.shape[1])
+                clean_rel = torch.ones(split_bn_bsz, device=cat.device, dtype=torch.float32)
+                shifted_rel = valid_lengths.to(device=cat.device, dtype=torch.float32) / float(t_max)
+                rel_lens = torch.cat([clean_rel, shifted_rel], dim=0).clamp(min=1.0 / float(t_max), max=1.0)
+                pooled = self.net.pooling(cat.permute(0, 2, 1), lengths=rel_lens)
+            else:
+                pooled = self.net.pooling(cat.permute(0, 2, 1))
             if split_bn_bsz is not None:
                 normed = _apply_bn_clean_stats(self.net.bn, pooled, split_bn_bsz)
             else:
@@ -130,11 +141,16 @@ class MFAConformer(SpeakerEncoder):
             return _finish(out), None
 
         # Support either (a) tensor shift delta on xs (real-speaker session shift) or
-        # (b) dict {"xs_shifted": (B,T',D), "prefix_shifted": list[(B,T',D)]} for Layer-3 acoustic virtual speakers
-        # so ALL prefix MFA layers 0..layer_idx stay identity-consistent across virtual multi-session recordings.
+        # (b) dict {"xs_shifted": (B,T',D), "prefix_shifted": list[(B,T',D)], "valid_lengths": optional (B,)}
+        # for Layer-3 acoustic virtual speakers so prefix layers, upper Conformer attention/conv masks,
+        # and AttentiveStatisticsPooling respect true cropped segment durations rather than tiled repetitions.
+        valid_lengths: Optional[torch.Tensor] = None
         if isinstance(delta, dict):
             xs_shifted = delta["xs_shifted"].to(dtype=xs.dtype, device=xs.device)
             prefix_shifted = [h.to(dtype=xs.dtype, device=xs.device) for h in delta["prefix_shifted"]]
+            raw_vl = delta.get("valid_lengths")
+            if raw_vl is not None:
+                valid_lengths = raw_vl.to(device=xs.device, dtype=torch.long).clamp(min=1, max=xs.shape[1])
             all_outs = [
                 torch.cat([h_c, h_s], dim=0)
                 for h_c, h_s in zip(prefix_out[:-1], prefix_shifted, strict=True)
@@ -145,15 +161,23 @@ class MFAConformer(SpeakerEncoder):
             all_outs = [torch.cat([h, h], dim=0) for h in prefix_out[:-1]]
 
         cur = torch.cat([xs, xs_shifted], dim=0)
-        cm2 = torch.cat([chunk_masks, chunk_masks], dim=0)
-        mp2 = torch.cat([mask_pad, mask_pad], dim=0)
+        if valid_lengths is not None:
+            shifted_mask_pad = (
+                torch.arange(xs.shape[1], device=xs.device).unsqueeze(0) < valid_lengths.unsqueeze(1)
+            ).unsqueeze(1)
+            shifted_chunk_masks = chunk_masks & shifted_mask_pad
+            cm2 = torch.cat([chunk_masks, shifted_chunk_masks], dim=0)
+            mp2 = torch.cat([mask_pad, shifted_mask_pad], dim=0)
+        else:
+            cm2 = torch.cat([chunk_masks, chunk_masks], dim=0)
+            mp2 = torch.cat([mask_pad, mask_pad], dim=0)
         # pos_emb has shape (1, 2*T'-1, D) or (1, T', D) and broadcasts across batch dimension.
         all_outs.append(cur)
         for layer in conf.encoders[layer_idx + 1:]:
             cur, cm2, _ = layer(cur, cm2, pos_emb, mp2)
             all_outs.append(cur)
         bsz = xs.shape[0]
-        both = _finish(all_outs, split_bn_bsz=bsz)
+        both = _finish(all_outs, split_bn_bsz=bsz, valid_lengths=valid_lengths)
         return both[:bsz], both[bsz:]
 
 

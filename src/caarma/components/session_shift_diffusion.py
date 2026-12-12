@@ -636,6 +636,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
                 # Pre-sample asymmetric short-query / enrollment slices (shared across prefix layers)
                 crop_bounds: list[tuple[int, int]] | None = None
+                valid_lens: torch.Tensor | None = None
+                valid_mask: torch.Tensor | None = None
                 if self.p.asymmetric_crop and m > 1 and t_len >= 4:
                     c_low, c_high = self.p.short_crop_range
                     n_short = m - 1
@@ -654,6 +656,11 @@ class SessionShiftDiffusion(SyntheticGenerator):
                             max_off = max(0, b_len - win)
                             off = int(torch.randint(0, max_off + 1, (1,), device=device).item()) if max_off > 0 else 0
                             crop_bounds.append((b0_t + off, b0_t + off + win))
+                    lens_list = [s1 - s0 for (s0, s1) in crop_bounds]
+                    if used < bsz:
+                        lens_list.extend([t_len] * (bsz - used))
+                    valid_lens = torch.tensor(lens_list, device=device, dtype=torch.long)
+                    valid_mask = (torch.arange(t_len, device=device).unsqueeze(0) < valid_lens.unsqueeze(1)).unsqueeze(-1)
 
                 # Pre-sample independent SpecAugment-style channel & time masks (shared across prefix)
                 ch_mask: torch.Tensor | None = None
@@ -668,12 +675,21 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
                 t_mask: torch.Tensor | None = None
                 if self.p.time_mask_ratio > 0.0 and t_len >= 4:
-                    n_tmask = max(1, int(round(t_len * float(self.p.time_mask_ratio))))
                     t_mask = torch.ones((used, t_len, 1), device=device, dtype=mid_frames.dtype)
-                    t_starts = torch.randint(0, max(1, t_len - n_tmask + 1), (used,), device=device)
-                    for idx_r in range(used):
-                        st_t = int(t_starts[idx_r].item())
-                        t_mask[idx_r, st_t : st_t + n_tmask, :] = 0.0
+                    if crop_bounds is not None:
+                        for idx_r, (s0, s1) in enumerate(crop_bounds):
+                            v_len = s1 - s0
+                            if v_len < 3:
+                                continue
+                            n_tm = max(1, min(v_len - 1, int(round(v_len * float(self.p.time_mask_ratio)))))
+                            st_t = int(torch.randint(0, max(1, v_len - n_tm + 1), (1,), device=device).item())
+                            t_mask[idx_r, st_t : st_t + n_tm, :] = 0.0
+                    else:
+                        n_tmask = max(1, int(round(t_len * float(self.p.time_mask_ratio))))
+                        t_starts = torch.randint(0, max(1, t_len - n_tmask + 1), (used,), device=device)
+                        for idx_r in range(used):
+                            st_t = int(t_starts[idx_r].item())
+                            t_mask[idx_r, st_t : st_t + n_tmask, :] = 0.0
 
             def _blend_layer(h: torch.Tensor) -> torch.Tensor:
                 ha = h[a_rep]
@@ -685,11 +701,9 @@ class SessionShiftDiffusion(SyntheticGenerator):
                             ha_parts.append(ha[idx_r])
                             hb_parts.append(hb[idx_r])
                         else:
-                            seg_a = ha[idx_r, s0:s1]
-                            seg_b = hb[idx_r, s0:s1]
-                            reps = (t_len + seg_a.shape[0] - 1) // seg_a.shape[0]
-                            ha_parts.append(seg_a.repeat(reps, 1)[:t_len])
-                            hb_parts.append(seg_b.repeat(reps, 1)[:t_len])
+                            pad_tail = t_len - (s1 - s0)
+                            ha_parts.append(F.pad(ha[idx_r, s0:s1], (0, 0, 0, pad_tail)))
+                            hb_parts.append(F.pad(hb[idx_r, s0:s1], (0, 0, 0, pad_tail)))
                     ha = torch.stack(ha_parts, dim=0)
                     hb = torch.stack(hb_parts, dim=0)
                 elif self.p.disjoint_halves and m > 1 and t_len >= 4:
@@ -727,17 +741,28 @@ class SessionShiftDiffusion(SyntheticGenerator):
                     blended = blended * t_mask.to(dtype=blended.dtype)
                 if used < bsz:
                     blended = torch.cat([blended, h[used:]], dim=0)
+                if valid_mask is not None and blended.shape[1] == valid_mask.shape[1]:
+                    blended = blended * valid_mask.to(dtype=blended.dtype)
                 return blended
 
             xs_blend = _blend_layer(mid_frames)
             with torch.no_grad():
                 f_fp32 = xs_blend.detach().float()
-                if self.affine_film:
+                if valid_mask is not None:
+                    vm_f = valid_mask.to(dtype=torch.float32)
+                    denom_f = vm_f.sum(dim=1).clamp(min=1.0)
+                    mu_c = (f_fp32 * vm_f).sum(dim=1) / denom_f
+                else:
                     mu_c = f_fp32.mean(dim=1)
-                    log_std_c = f_fp32.std(dim=1, unbiased=False).clamp(min=1e-4).log()
+                if self.affine_film:
+                    if valid_mask is not None:
+                        var_c = ((f_fp32 - mu_c.unsqueeze(1)).pow(2) * vm_f).sum(dim=1) / denom_f
+                        log_std_c = var_c.clamp(min=1e-8).sqrt().clamp(min=1e-4).log()
+                    else:
+                        log_std_c = f_fp32.std(dim=1, unbiased=False).clamp(min=1e-4).log()
                     cond_s = torch.cat([mu_c, log_std_c], dim=-1)
                 else:
-                    cond_s = f_fp32.mean(dim=1)
+                    cond_s = mu_c
                 if self.p.mode == "cfm":
                     mlp: _CondFlowMLP = self._runtime["cfm"]  # type: ignore[assignment]
                     s_norm = (cond_s - st["s_mean"]) / st["s_std"]
@@ -782,7 +807,12 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 # Exact identity at alpha=0; target mean = mu_t + alpha*d_mu; target std = sigma_t * exp(d_log_std).
                 # Modulates per-channel variance so upper Conformer LayerNorm cannot cancel it and directly
                 # stresses both mean and std branches of Attentive Statistics Pooling (ASP).
-                mu_live = xs_blend.mean(dim=1, keepdim=True)
+                if valid_mask is not None:
+                    vm_live = valid_mask.to(dtype=xs_blend.dtype)
+                    denom_live = vm_live.sum(dim=1, keepdim=True).clamp(min=1.0)
+                    mu_live = (xs_blend * vm_live).sum(dim=1, keepdim=True) / denom_live
+                else:
+                    mu_live = xs_blend.mean(dim=1, keepdim=True)
                 xs_shifted = (
                     gamma.unsqueeze(1).to(dtype=mid_frames.dtype, device=device) * (xs_blend - mu_live)
                     + mu_live
@@ -790,9 +820,14 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 )
             else:
                 xs_shifted = xs_blend + delta_sess.unsqueeze(1).to(dtype=mid_frames.dtype, device=device)
+            if valid_mask is not None:
+                xs_shifted = xs_shifted * valid_mask.to(dtype=xs_shifted.dtype)
             if prefix_out is not None and len(prefix_out) > 1:
                 prefix_shifted = [_blend_layer(h) for h in prefix_out[:-1]]
-                return {"xs_shifted": xs_shifted, "prefix_shifted": prefix_shifted}
+                out_dict: dict[str, object] = {"xs_shifted": xs_shifted, "prefix_shifted": prefix_shifted}
+                if valid_lens is not None:
+                    out_dict["valid_lengths"] = valid_lens
+                return out_dict
             return xs_shifted - mid_frames
 
         with torch.no_grad():
