@@ -727,11 +727,15 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         dim, emb_dim, n_spk = 16, 12, 10
         summaries, labels, vids = [], [], []
         for spk in range(n_spk):
-            base = torch.randn(dim) * 1.2
+            base_mu = torch.randn(dim) * 1.2
+            base_ls = torch.randn(dim) * 0.2
             for v in range(2):
-                shift = torch.randn(dim) * 0.25
+                shift_mu = torch.randn(dim) * 0.25
+                shift_ls = torch.randn(dim) * 0.1
                 for _ in range(2):
-                    summaries.append(base + shift + torch.randn(dim) * 0.08)
+                    summaries.append(
+                        torch.cat([base_mu + shift_mu + torch.randn(dim) * 0.08, base_ls + shift_ls])
+                    )
                     labels.append(spk)
                     vids.append(spk * 10 + v)
         s_t = torch.stack(summaries)
