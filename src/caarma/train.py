@@ -333,6 +333,7 @@ class CaarmaTask(LightningModule):
         should_val = (
             (dense_from is not None and ep >= int(dense_from))
             or ep == 15
+            or (o.stop_after_epoch is not None and ep == int(o.stop_after_epoch))
             or ep == int(o.epochs) - 1
             or (ep + 1) % max(1, every) == 0
         )
@@ -822,10 +823,15 @@ def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smok
             ddp_comm_state=sync_bn_reducer,
             ddp_comm_hook=DeferredBucketAllReduce.reduce if sync_bn_reducer is not None else None,
         )
+    max_epochs = (
+        min(int(config.optim.epochs), int(config.optim.stop_after_epoch) + 1)
+        if config.optim.stop_after_epoch is not None
+        else int(config.optim.epochs)
+    )
     trainer = Trainer(
         strategy=strategy,
         plugins=plugins,
-        accelerator="gpu", devices=c.devices, num_nodes=c.num_nodes, max_epochs=config.optim.epochs,
+        accelerator="gpu", devices=c.devices, num_nodes=c.num_nodes, max_epochs=max_epochs,
         logger=False, num_sanity_val_steps=0, sync_batchnorm=c.sync_batchnorm, precision=c.precision,
         callbacks=[] if smoke else [checkpoint, last5_checkpoint], enable_checkpointing=not smoke,
         default_root_dir=str(run_dir), reload_dataloaders_every_n_epochs=1, log_every_n_steps=25,

@@ -1,0 +1,19 @@
+# 200-speaker VoxCeleb1 Pure MFA Control (1 x A100/A40, real-data equivalence reference for P2).
+# Fixed 200-speaker manifest (seed=42, zero veri_test overlap, ~2x utterances -> ~120 steps/epoch over 60 epochs).
+# Warmup is scaled to ~10% (~720 optimizer steps) with matched cosine decay Ep 32 -> Ep 59.
+
+base: vox1_100_b0.yaml
+name: vox1_200_b0
+
+optim:
+  epochs: 60
+  warmup_steps: 720
+  decay_after_epoch: 32
+  cosine_start_epoch: 32
+  min_lr: 1.0e-5
+  val_every_n_epochs: 5
+  val_dense_from_epoch: 55
+
+output:
+  title: vox1_200_b0
+  save_top_k: 1

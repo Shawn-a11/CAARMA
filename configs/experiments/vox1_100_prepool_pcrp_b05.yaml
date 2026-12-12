@@ -1,5 +1,5 @@
-# 100-speaker Block-2 Pre-Pooling Persistent Powered CRP (beta=0.5).
-# Separates identity creation count (crp_creation_mass_policy=count, max=400) from sublinear exposure (beta=0.5).
+# 100-speaker Block-2 Pre-Pooling Arm E: Persistent Powered CRP (K=400, beta=0.5, cross-batch EMA prototype).
+# Differs from Arm D only in (crp_mode, crp_beta: 0.0 -> 0.5). Exact pool, Flow, Mask, M=3, and budget match.
 
 base: vox1_100_prepool_hl.yaml
 name: vox1_100_prepool_pcrp_b05
@@ -12,6 +12,12 @@ generator:
     crp_topk: 8
     crp_max_identities: 400
     crp_creation_mass_policy: count
+    crp_fixed_bank: true
+    persistent_proto_mode: ema_proto
+    persistent_proto_alpha: 0.5
+    persistent_proto_ema: 0.9
+    persistent_negatives: true
+    fresh_parent_paths: false
 
 output:
   title: vox1_100_prepool_pcrp_b05

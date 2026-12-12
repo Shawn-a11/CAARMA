@@ -1,16 +1,12 @@
-# 100-Real + 100 Synthetic Scaling Arm (fixed persistent bank K_syn=100, Powered CRP beta=0.5).
+# 100-Real + 100 Synthetic Scaling Arm (fixed persistent bank K_syn=100, Powered CRP beta=0.5 + EMA proto).
 
-base: vox1_100_prepool_hl.yaml
+base: vox1_100_prepool_pcrp_b05.yaml
 name: vox1_100_scale_100
 
 generator:
   params:
-    crp_mode: persistent_powered_crp
-    crp_beta: 0.5
     crp_topk: 8
     crp_max_identities: 100
-    crp_creation_mass_policy: count
-    crp_fixed_bank: true
 
 output:
   title: vox1_100_scale_100

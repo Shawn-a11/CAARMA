@@ -62,20 +62,21 @@ mkdir -p "$LOCAL_VOX"
   fi
 ) 200>"$LOCAL_VOX/.lock"
 
+NUM_SPK="${CAARMA_NUM_SPEAKERS:-100}"
 DEV_ROOT="$LOCAL_VOX/dev/wav"
 EVAL_ROOT="$LOCAL_VOX/test/wav"
-MANIFEST_CSV="$LOCAL_VOX/vox1_100_manifest.csv"
+MANIFEST_CSV="$LOCAL_VOX/vox1_${NUM_SPK}_manifest.csv"
 test -d "$DEV_ROOT" -a -d "$EVAL_ROOT" || { echo "UNEXPECTED_UNZIP_LAYOUT $DEV_ROOT $EVAL_ROOT"; exit 4; }
 
-echo "== 3. Build deterministic 100-speaker manifest (seed=42, zero veri_test.txt overlap)"
+echo "== 3. Build deterministic ${NUM_SPK}-speaker manifest (seed=42, zero veri_test.txt overlap)"
 python tools/build_vox1_subset_manifest.py \
   --dev-root "$DEV_ROOT" \
   --trial-path "$TRIAL_PATH" \
-  --num-speakers 100 \
+  --num-speakers "$NUM_SPK" \
   --seed 42 \
   --global-batch-size 200 \
-  --out "$MANIFEST_CSV" | tee "$OUT/vox1_100_manifest_summary.json"
-sha256sum "$MANIFEST_CSV" | tee "$OUT/vox1_100_manifest.sha256"
+  --out "$MANIFEST_CSV" | tee "$OUT/vox1_${NUM_SPK}_manifest_summary.json"
+sha256sum "$MANIFEST_CSV" | tee "$OUT/vox1_${NUM_SPK}_manifest.sha256"
 
 export CAARMA_TRAIN_MANIFEST="$MANIFEST_CSV"
 export CAARMA_TRIAL_PATH="$TRIAL_PATH"
@@ -83,8 +84,8 @@ export CAARMA_VOX1_EVAL_ROOT="$EVAL_ROOT"
 export CAARMA_HUBERT_CACHE="$HF_HOME"
 export CAARMA_RUN_ROOT="$RUN_DIR"
 
-echo "== 4. Fail-fast pre-flight check: real WAV decoding, exact 100 speakers, GPU count"
-python - "$CONFIG_PATH" <<'PYEOF' | tee "$OUT/decode_check.json"
+echo "== 4. Fail-fast pre-flight check: real WAV decoding, exact ${NUM_SPK} speakers, GPU count"
+python - "$CONFIG_PATH" "$NUM_SPK" <<'PYEOF' | tee "$OUT/decode_check.json"
 import json, sys, torch
 from caarma.config import load_config, run_id
 from caarma.registry import build
@@ -92,8 +93,9 @@ from caarma.train import count_speakers
 import caarma.components  # noqa: F401
 
 cfg = load_config(sys.argv[1], validate_components=True)
+expected_spk = int(sys.argv[2])
 n_spk = count_speakers(cfg.data.train_manifest)
-assert n_spk == 100, f"Expected 100 Vox1 dev speakers, got {n_spk}"
+assert n_spk == expected_spk, f"Expected {expected_spk} Vox1 dev speakers, got {n_spk}"
 n_gpu = torch.cuda.device_count()
 assert n_gpu >= int(cfg.compute.devices), f"Need {cfg.compute.devices} GPUs, saw {n_gpu}"
 ds = build("dataset", cfg.dataset.name, cfg.dataset.params)
@@ -121,4 +123,37 @@ python -m caarma.train --config "$CONFIG_PATH" \
   ${EXTRA_OVERRIDES[@]+"${EXTRA_OVERRIDES[@]}"} \
   2>&1 | tee "$OUT/train.log"
 T1=$(date +%s)
-echo "TRAIN_WALL_SECONDS $((T1 - T0))" | tee -a "$OUT/train.log"
+WALL=$((T1 - T0))
+echo "TRAIN_WALL_SECONDS $WALL" | tee -a "$OUT/train.log"
+
+python - "$CONFIG_PATH" "$OUT/vox1_${NUM_SPK}_manifest_summary.json" "$OUT/train.log" "$WALL" "$RUN_DIR" <<'PYEOF' | tee "$OUT/run_accounting.json"
+import json, re, sys
+from pathlib import Path
+from caarma.config import load_config, run_id
+
+cfg = load_config(sys.argv[1])
+manifest_sum = json.loads(Path(sys.argv[2]).read_text())
+log_text = Path(sys.argv[3]).read_text()
+wall = int(sys.argv[4])
+run_dir = Path(sys.argv[5]) / run_id(cfg)
+res_path = run_dir / "result.json"
+res = json.loads(res_path.read_text()) if res_path.exists() else {}
+gen_stats = [json.loads(m.group(1)) for m in re.finditer(r"^GENERATOR_STATS (\{.*\})$", log_text, flags=re.M)]
+last_gen = gen_stats[-1] if gen_stats else {}
+out = {
+    "config": sys.argv[1],
+    "run_id": run_id(cfg),
+    "num_speakers": manifest_sum.get("selected_speakers"),
+    "num_utterances": manifest_sum.get("selected_utterances"),
+    "num_videos": manifest_sum.get("selected_videos"),
+    "train_wall_seconds": wall,
+    "gpu_hours": round((wall * int(cfg.compute.devices)) / 3600.0, 4),
+    "best_eer": res.get("best_eer"),
+    "best_epoch": res.get("best_epoch"),
+    "last5_eer_mean": res.get("last5_eer_mean"),
+    "swa_last_5_eer": (res.get("swa_last_5") or {}).get("eer"),
+    "last_epoch": (res.get("epochs") or [{}])[-1] if res.get("epochs") else {},
+    "last_generator_stats": last_gen,
+}
+print(json.dumps(out, indent=2))
+PYEOF

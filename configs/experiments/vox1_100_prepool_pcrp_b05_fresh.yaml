@@ -1,0 +1,14 @@
+# 100-speaker Block-2 Pre-Pooling Arm F: Arm E + Path-aware Fresh Parent Recordings.
+# Single-variable difference from Arm E: fresh_parent_paths=true (source-history tracking per pair/speaker).
+
+base: vox1_100_prepool_pcrp_b05.yaml
+name: vox1_100_prepool_pcrp_b05_fresh
+
+generator:
+  params:
+    fresh_parent_paths: true
+    fresh_history_size: 4
+
+output:
+  title: vox1_100_prepool_pcrp_b05_fresh
+  save_top_k: 1

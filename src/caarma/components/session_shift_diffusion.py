@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Literal
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 from tools.fresh_crp_state import PersistentSynthState
@@ -152,6 +153,12 @@ class SessionShiftDiffusionParams:
     crp_creation_mass_policy: Literal["popularity", "count"] = "popularity"
     crp_fixed_bank: bool = False
     crp_bank_size: int = 4
+    persistent_proto_mode: Literal["none", "ema_proto"] = "none"
+    persistent_proto_alpha: float = 0.5
+    persistent_proto_ema: float = 0.9
+    persistent_negatives: bool = True
+    fresh_parent_paths: bool = False
+    fresh_history_size: int = 4
     seed: int = 42
 
     def check(self) -> None:
@@ -191,6 +198,12 @@ class SessionShiftDiffusionParams:
             raise ConfigError("generator/session_shift_diffusion: crp_topk, crp_max_factor, crp_bank_size >= 1")
         if self.crp_max_identities is not None and self.crp_max_identities < 1:
             raise ConfigError("generator/session_shift_diffusion: crp_max_identities must be >= 1")
+        if not 0.0 <= self.persistent_proto_alpha <= 1.0:
+            raise ConfigError("generator/session_shift_diffusion: persistent_proto_alpha must lie in [0, 1]")
+        if not 0.0 <= self.persistent_proto_ema < 1.0:
+            raise ConfigError("generator/session_shift_diffusion: persistent_proto_ema must lie in [0, 1)")
+        if self.fresh_history_size < 1:
+            raise ConfigError("generator/session_shift_diffusion: fresh_history_size must be >= 1")
 
 
 @register("generator", "session_shift_diffusion")
@@ -227,8 +240,13 @@ class SessionShiftDiffusion(SyntheticGenerator):
         self._epoch_metrics_count = 0
         self._epoch_audit_latest: dict[str, float] = {}
         self._crp_state: PersistentSynthState | None = None
-        self._prefix_bank: dict[int, deque[tuple[torch.Tensor, ...]]] = {}
+        self._prefix_bank: dict[int, deque[tuple[str, tuple[torch.Tensor, ...]]]] = {}
         self._crp_pending_dev: torch.device | None = None
+        self._batch_paths: list[str] | None = None
+        self._proto_bank: torch.Tensor | None = None
+        self._proto_init: torch.Tensor | None = None
+        self._pending_proto_updates: list[tuple[torch.Tensor, torch.Tensor]] = []
+        self._pending_fresh_sources: list[tuple[frozenset[int], int, str, int, str]] = []
 
     def should_fit_at_epoch(self, epoch: int) -> bool:
         if epoch < self.fit_epoch:
@@ -265,6 +283,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
         )
         reuse_policy, reuse_power = self._resolved_crp_policy()
         if self._crp_state is None:
+            source_policy = "fresh_both" if self.p.fresh_parent_paths else "legacy"
             self._crp_state = PersistentSynthState(
                 num_real=num_real,
                 max_cols=max_cols,
@@ -275,7 +294,13 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 reuse_policy=reuse_policy,
                 reuse_power=reuse_power,
                 creation_mass_policy=str(self.p.crp_creation_mass_policy),
+                source_policy=source_policy,
+                source_history_size=int(self.p.fresh_history_size),
             )
+        if self.p.persistent_proto_mode != "none" and self._proto_bank is None:
+            emb_dim = int(classifier_weights.shape[0])
+            self._proto_bank = torch.zeros(emb_dim, max_cols, dtype=torch.float32)
+            self._proto_init = torch.zeros(max_cols, dtype=torch.bool)
         self._crp_state.lifecycle_epoch = int(self._current_epoch)
         self._crp_state.rebuild_pairing(classifier_weights)
         if self.p.crp_fixed_bank:
@@ -299,8 +324,14 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
     def begin_batch(self, epoch: int, batch_idx: int, rank: int, batch: dict | None = None) -> None:
         self._batch_labels = None
-        if isinstance(batch, dict) and "mapped_id" in batch and torch.is_tensor(batch["mapped_id"]):
-            self._batch_labels = batch["mapped_id"].detach()
+        self._batch_paths = None
+        self._pending_proto_updates = []
+        self._pending_fresh_sources = []
+        if isinstance(batch, dict):
+            if "mapped_id" in batch and torch.is_tensor(batch["mapped_id"]):
+                self._batch_labels = batch["mapped_id"].detach()
+            if "path" in batch and batch["path"] is not None:
+                self._batch_paths = [str(p) for p in batch["path"]]
 
     def _effective_scale(self) -> float:
         if self.p.ramp_epochs <= 0:
@@ -559,6 +590,9 @@ class SessionShiftDiffusion(SyntheticGenerator):
             payload["tensors"] = {k: v.detach().cpu() for k, v in st.items()}
         if self._crp_state is not None:
             payload["crp_state"] = self._crp_state.state_dict()
+        if self._proto_bank is not None and self._proto_init is not None:
+            payload["proto_bank"] = self._proto_bank.detach().cpu()
+            payload["proto_init"] = self._proto_init.detach().cpu()
         return payload
 
     def restore_checkpoint_state(self, state: dict | None, device: torch.device) -> None:
@@ -582,9 +616,14 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 reuse_policy=str(crp_sd.get("reuse_policy", reuse_policy)),
                 reuse_power=float(crp_sd.get("reuse_power", reuse_power)),
                 creation_mass_policy=str(crp_sd.get("creation_mass_policy", self.p.crp_creation_mass_policy)),
+                source_policy=str(crp_sd.get("source_policy", "fresh_both" if self.p.fresh_parent_paths else "legacy")),
+                source_history_size=int(crp_sd.get("source_history_size", self.p.fresh_history_size)),
             )
             self._crp_state.load_state_dict(crp_sd)
             self._epoch_audit_latest = self._crp_state.occupancy_audit()
+        if "proto_bank" in state and "proto_init" in state:
+            self._proto_bank = state["proto_bank"].detach().to(device=device, dtype=torch.float32)
+            self._proto_init = state["proto_init"].detach().to(device=device, dtype=torch.bool)
 
     def _ensure_device(self, device: torch.device) -> dict[str, torch.Tensor]:
         st: dict[str, torch.Tensor] = self._runtime["state"]  # type: ignore[assignment]
@@ -690,7 +729,9 @@ class SessionShiftDiffusion(SyntheticGenerator):
             k_virt = max(1, bsz // m)
             used = k_virt * m
             t_low, t_high = self.p.slerp_range
+            cached_a_specs: dict[int, tuple[torch.Tensor, ...]] = {}
             cached_b_specs: dict[int, tuple[torch.Tensor, ...]] = {}
+            batch_cols: list[int] | None = None
 
             with torch.no_grad():
                 a_idx = torch.arange(k_virt, device=device) % bsz
@@ -705,28 +746,69 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
                 if persistent_crp and self._crp_state is not None:
                     lbl_cpu = labels.detach().cpu().tolist()
+                    paths_cpu = (
+                        list(self._batch_paths)
+                        if (self._batch_paths is not None and len(self._batch_paths) == bsz)
+                        else [f"batch:{i_u}" for i_u in range(bsz)]
+                    )
                     by_spk: dict[int, list[int]] = {}
                     for i_u, s_u in enumerate(lbl_cpu):
                         by_spk.setdefault(int(s_u), []).append(i_u)
 
-                    # Refresh rolling CPU prefix bank (one sample per speaker in batch)
+                    # Refresh rolling CPU prefix bank (store distinct-path samples per speaker up to bank_cap)
                     if is_g_step:
                         layers_ref = tuple(x.detach() for x in prefix_out) if prefix_out else (mid_frames.detach(),)
                         bank_cap = int(self.p.crp_bank_size)
                         for spk_u, idxs_u in by_spk.items():
-                            pick = idxs_u[0]
                             q = self._prefix_bank.get(spk_u)
                             if q is None:
                                 q = deque(maxlen=bank_cap)
                                 self._prefix_bank[spk_u] = q
-                            q.append(tuple(layer_t[pick].cpu() for layer_t in layers_ref))
+                            stored_ids = {sid for sid, _ in q}
+                            for pick in idxs_u:
+                                src_id = paths_cpu[pick]
+                                if src_id in stored_ids:
+                                    continue
+                                stored_ids.add(src_id)
+                                q.append((src_id, tuple(layer_t[pick].cpu() for layer_t in layers_ref)))
+                                if not self.p.fresh_parent_paths:
+                                    break
                         self._crp_state.begin_batch_stats(bsz)
 
                     a_list: list[int] = []
                     b_list: list[int] = []
                     lam_vals: list[float] = []
+                    batch_cols = []
                     seen_batch_cols: set[int] = set()
+                    fresh_hits = 0
+                    fresh_total = 0
                     t_len = mid_frames.shape[1]
+
+                    def _pick_parent_slots(spk_id: int, spk_pool: list[int], blocked: set[str]):
+                        if not self.p.fresh_parent_paths:
+                            b_items = [("batch", i_u, paths_cpu[i_u]) for i_u in spk_pool]
+                            if not b_items:
+                                b_items = [("bank", layers, sid) for sid, layers in self._prefix_bank.get(spk_id, ())]
+                            return [("raw", b_items[r % len(b_items)]) for r in range(m)]
+                        cands: list[tuple[str, object, str]] = []
+                        seen_ids: set[str] = set()
+                        for i_u in spk_pool:
+                            sid = paths_cpu[i_u]
+                            if sid not in seen_ids:
+                                seen_ids.add(sid)
+                                cands.append(("batch", i_u, sid))
+                        for sid, layers in reversed(self._prefix_bank.get(spk_id, ())):
+                            if sid not in seen_ids:
+                                seen_ids.add(sid)
+                                cands.append(("bank", layers, sid))
+                        if not cands:
+                            return []
+                        fresh = [c for c in cands if c[2] not in blocked]
+                        stale = [c for c in cands if c[2] in blocked]
+                        ordered = fresh + stale
+                        picked = [ordered[r % len(ordered)] for r in range(m)]
+                        return [("fresh" if c[2] not in blocked else "stale", c) for c in picked]
+
                     for k_i in range(k_virt):
                         a0 = int(a_idx[k_i].item())
                         spk_a = int(lbl_cpu[a0])
@@ -758,9 +840,14 @@ class SessionShiftDiffusion(SyntheticGenerator):
                                 b0 = (a0 + 1) % bsz
                             b_pool = by_spk.get(int(lbl_cpu[b0]), [b0])
                             lam_val = float(t_low + (t_high - t_low) * torch.rand((), device=device).item())
+                            batch_cols.append(-1)
+                            for r in range(m):
+                                a_list.append(a_pool[r % len(a_pool)])
+                                b_list.append(b_pool[r % len(b_pool)])
                         else:
                             p_spk = int(partner_spk)
                             seen_batch_cols.add(int(col))
+                            batch_cols.append(int(col))
                             if key not in self._crp_state.pair_t:
                                 digest = hashlib.blake2b(
                                     f"{int(self.p.seed)}:{tuple(sorted(int(v) for v in key))}".encode("utf-8"),
@@ -772,6 +859,10 @@ class SessionShiftDiffusion(SyntheticGenerator):
                             # Anchor pair_t to min(key) so {s, j} defines a single consistent voice
                             lam_val = lam_canonical if spk_a <= p_spk else (1.0 - lam_canonical)
                             b_pool = by_spk.get(p_spk, [])
+                            blocked_a = set(self._crp_state._history_for(key, spk_a)) if self.p.fresh_parent_paths else set()
+                            blocked_b = set(self._crp_state._history_for(key, p_spk)) if self.p.fresh_parent_paths else set()
+                            a_picks = _pick_parent_slots(spk_a, a_pool, blocked_a)
+                            b_picks = _pick_parent_slots(p_spk, b_pool, blocked_b)
                             if is_g_step:
                                 self._crp_state.commit_visit(
                                     key,
@@ -780,17 +871,30 @@ class SessionShiftDiffusion(SyntheticGenerator):
                                     source="batch" if partner_in_batch else "bank",
                                 )
                                 self._crp_pending_dev = device
+                            for r in range(m):
+                                idx_r = k_i * m + r
+                                tag_a, cand_a = a_picks[r]
+                                tag_b, cand_b = b_picks[r]
+                                if cand_a[0] == "batch":
+                                    a_list.append(int(cand_a[1]))
+                                else:
+                                    a_list.append(-1)
+                                    cached_a_specs[idx_r] = cand_a[1]  # type: ignore[assignment]
+                                if cand_b[0] == "batch":
+                                    b_list.append(int(cand_b[1]))
+                                else:
+                                    b_list.append(-1)
+                                    cached_b_specs[idx_r] = cand_b[1]  # type: ignore[assignment]
+                                if self.p.fresh_parent_paths:
+                                    fresh_total += 2
+                                    fresh_hits += int(tag_a == "fresh") + int(tag_b == "fresh")
+                                    if is_g_step:
+                                        self._pending_fresh_sources.append((key, spk_a, str(cand_a[2]), p_spk, str(cand_b[2])))
 
                         lam_vals.append(lam_val)
-                        bank_list = list(self._prefix_bank.get(int(partner_spk), ())) if partner_spk is not None else []
-                        for r in range(m):
-                            idx_r = k_i * m + r
-                            a_list.append(a_pool[r % len(a_pool)])
-                            if b_pool:
-                                b_list.append(b_pool[r % len(b_pool)])
-                            else:
-                                b_list.append(-1)
-                                cached_b_specs[idx_r] = bank_list[r % len(bank_list)]
+
+                    if self.p.fresh_parent_paths and fresh_total > 0:
+                        self._last_metrics["fresh_path_hit_rate"] = float(fresh_hits) / float(fresh_total)
 
                     a_rep = torch.tensor(a_list, device=device, dtype=torch.long)
                     b_rep = torch.tensor(b_list, device=device, dtype=torch.long)
@@ -882,20 +986,23 @@ class SessionShiftDiffusion(SyntheticGenerator):
                             st_t = int(t_starts[idx_r].item())
                             t_mask[idx_r, st_t : st_t + n_tmask, :] = 0.0
 
+            def _gather_side(h: torch.Tensor, idx_rep: torch.Tensor, cached_specs: dict[int, tuple[torch.Tensor, ...]], layer_pos: int) -> torch.Tensor:
+                if not cached_specs:
+                    return h[idx_rep]
+                out = h[idx_rep.clamp(min=0)].clone()
+                for idx_r, layers_cpu in cached_specs.items():
+                    lp = layer_pos if 0 <= layer_pos < len(layers_cpu) else (len(layers_cpu) - 1)
+                    src_t = layers_cpu[lp].to(device=h.device, dtype=h.dtype)
+                    if src_t.shape[0] > t_len:
+                        src_t = src_t[:t_len]
+                    elif src_t.shape[0] < t_len:
+                        src_t = F.pad(src_t, (0, 0, 0, t_len - src_t.shape[0]))
+                    out[idx_r] = src_t
+                return out
+
             def _blend_layer(h: torch.Tensor, layer_pos: int = -1) -> torch.Tensor:
-                ha = h[a_rep]
-                if cached_b_specs:
-                    hb = h[b_rep.clamp(min=0)].clone()
-                    for idx_r, layers_cpu in cached_b_specs.items():
-                        lp = layer_pos if 0 <= layer_pos < len(layers_cpu) else (len(layers_cpu) - 1)
-                        src_t = layers_cpu[lp].to(device=h.device, dtype=h.dtype)
-                        if src_t.shape[0] > t_len:
-                            src_t = src_t[:t_len]
-                        elif src_t.shape[0] < t_len:
-                            src_t = F.pad(src_t, (0, 0, 0, t_len - src_t.shape[0]))
-                        hb[idx_r] = src_t
-                else:
-                    hb = h[b_rep]
+                ha = _gather_side(h, a_rep, cached_a_specs, layer_pos)
+                hb = _gather_side(h, b_rep, cached_b_specs, layer_pos)
                 if crop_bounds is not None:
                     ha_parts, hb_parts = [], []
                     for idx_r, (s0, s1) in enumerate(crop_bounds):
@@ -1002,6 +1109,8 @@ class SessionShiftDiffusion(SyntheticGenerator):
                     "used": torch.tensor(used, device=device),
                     "m": torch.tensor(m, device=device),
                 }
+                if batch_cols is not None:
+                    self._last_virt_meta["batch_cols"] = torch.tensor(batch_cols, device=device, dtype=torch.long)
 
             if self.affine_film:
                 # Identity-preserving AdaIN / FiLM modulation along time per channel:
@@ -1126,11 +1235,122 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 self._epoch_metrics_count += 1
 
         if self.p.cross_session_proto:
-            # Leave-one-out L2-normalized cross-session prototypes: recording r targets the L2-normalized
-            # detached mean of the OTHER M-1 recordings (for M=2: v_0 -> norm(v_1.detach()), v_1 -> norm(v_0.detach())).
-            # Eliminates self-leakage in AM-Softmax so am_loss_syn carries genuine cross-session gradient.
+            # Leave-one-out L2-normalized cross-session prototypes (zero self-leakage):
+            # When persistent_proto_mode == "ema_proto", blend/anchor each persistent virtual identity
+            # against its cross-batch historical prototype _proto_bank[:, col] (updated in end_batch
+            # after the optimizer step) and include other initialized virtual identities as persistent negatives.
             sum_all = v_unit.detach().sum(dim=1, keepdim=True)  # (K_virt, 1, D)
             loo_targets = F.normalize(sum_all - v_unit.detach(), dim=-1)  # (K_virt, M, D), explicit L2 norm
+
+            cols_tensor = self._last_virt_meta.get("batch_cols")
+            use_persistent_proto = (
+                self.p.persistent_proto_mode == "ema_proto"
+                and self._proto_bank is not None
+                and self._proto_init is not None
+                and cols_tensor is not None
+                and len(cols_tensor) == k_virt
+            )
+            if use_persistent_proto:
+                assert self._proto_bank is not None and self._proto_init is not None and cols_tensor is not None
+                if self._proto_bank.device != shifted_emb.device:
+                    self._proto_bank = self._proto_bank.to(device=shifted_emb.device)
+                    self._proto_init = self._proto_init.to(device=shifted_emb.device)
+                cols_list = [int(c) for c in cols_tensor.detach().cpu().tolist()]
+                alpha = float(self.p.persistent_proto_alpha)
+                n_max_cols = int(self._proto_bank.shape[1])
+
+                # Map persistent IDs cleanly so duplicate batch columns never collide in softmax weights
+                slot_indices: list[int] = []
+                col_to_slot: dict[int, int] = {}
+                slot_sources: list[list[int]] = []
+                slot_cols: list[int] = []
+                for k_i, col in enumerate(cols_list):
+                    if 0 <= col < n_max_cols:
+                        if col not in col_to_slot:
+                            col_to_slot[col] = len(slot_sources)
+                            slot_sources.append([])
+                            slot_cols.append(col)
+                        s_id = col_to_slot[col]
+                        slot_sources[s_id].append(k_i)
+                        slot_indices.append(s_id)
+                    else:
+                        s_id = len(slot_sources)
+                        slot_sources.append([k_i])
+                        slot_cols.append(-1)
+                        slot_indices.append(s_id)
+
+                eff_targets = loo_targets.clone()
+                weight_cols_per_view: list[list[torch.Tensor]] = [[] for _ in range(m)]
+                hits_proto = 0
+                valid_cols_upd: list[int] = []
+                valid_protos_upd: list[torch.Tensor] = []
+
+                for s_id, col in enumerate(slot_cols):
+                    rows = slot_sources[s_id]
+                    is_init = col >= 0 and bool(self._proto_init[col].item())
+                    if is_init:
+                        hist_p = self._proto_bank[:, col].detach()  # strictly prior batches (zero self-leakage)
+                        hits_proto += len(rows)
+                        for k_i in rows:
+                            eff_targets[k_i] = F.normalize(
+                                (1.0 - alpha) * loo_targets[k_i] + alpha * hist_p.unsqueeze(0), dim=-1
+                            )
+                        for r in range(m):
+                            if len(rows) == 1:
+                                weight_cols_per_view[r].append(eff_targets[rows[0], r])
+                            else:
+                                weight_cols_per_view[r].append(hist_p)
+                    else:
+                        for r in range(m):
+                            if len(rows) == 1:
+                                weight_cols_per_view[r].append(loo_targets[rows[0], r])
+                            else:
+                                weight_cols_per_view[r].append(
+                                    F.normalize(loo_targets[rows, r].mean(dim=0), dim=-1)
+                                )
+                    if col >= 0:
+                        valid_cols_upd.append(col)
+                        valid_protos_upd.append(F.normalize(proto[rows].mean(dim=0), dim=-1))
+
+                if torch.is_grad_enabled() and log_metrics and valid_cols_upd:
+                    self._pending_proto_updates.append((
+                        torch.tensor(valid_cols_upd, device=shifted_emb.device, dtype=torch.long),
+                        torch.stack(valid_protos_upd, dim=0).detach(),
+                    ))
+
+                if log_metrics:
+                    self._last_metrics["persistent_proto_hit_frac"] = float(hits_proto) / float(max(1, k_virt))
+                    self._last_metrics["persistent_proto_active_cols"] = float(self._proto_init.sum().item())
+
+                neg_weights: torch.Tensor | None = None
+                if self.p.persistent_negatives:
+                    neg_mask = self._proto_init.clone()
+                    for c in col_to_slot:
+                        neg_mask[c] = False
+                    if neg_mask.any():
+                        neg_weights = self._proto_bank[:, neg_mask].detach()
+
+                cross_cos = (v_unit * eff_targets).sum(dim=-1)
+                inv_loss = (
+                    float(self.p.invariance_weight) * (1.0 - cross_cos).mean()
+                    if self.p.invariance_weight > 0.0
+                    else shifted_emb.new_zeros(())
+                )
+                k_labels = torch.tensor(slot_indices, device=shifted_emb.device, dtype=torch.long)
+                v_views = v_emb.view(k_virt, m, -1)
+                batches = []
+                for r in range(m):
+                    cw_pos = torch.stack(weight_cols_per_view[r], dim=1)  # (D_emb, n_slots)
+                    cw = torch.cat([cw_pos, neg_weights], dim=1) if neg_weights is not None else cw_pos
+                    batches.append(
+                        SyntheticBatch(
+                            embeddings=v_views[:, r, :].contiguous(),
+                            labels=k_labels,
+                            class_weights=cw.contiguous().to(dtype=real_classifier_weights.dtype),
+                        )
+                    )
+                return batches, inv_loss
+
             cross_cos = (v_unit * loo_targets).sum(dim=-1)  # (K_virt, M)
             inv_loss = (
                 float(self.p.invariance_weight) * (1.0 - cross_cos).mean()
@@ -1183,7 +1403,42 @@ class SessionShiftDiffusion(SyntheticGenerator):
         return None
 
     def end_batch(self, main_update: bool = True) -> dict[str, float] | None:
-        if self._crp_state is None or not main_update or self._crp_pending_dev is None:
+        if not main_update:
+            self._pending_proto_updates = []
+            self._pending_fresh_sources = []
+            return None
+        if self._crp_state is not None and self._pending_fresh_sources:
+            for key, spk_a, sid_a, p_spk, sid_b in self._pending_fresh_sources:
+                self._crp_state._history_for(key, spk_a).append(sid_a)
+                self._crp_state._history_for(key, p_spk).append(sid_b)
+            self._pending_fresh_sources = []
+        if self._proto_bank is not None and self._proto_init is not None and self._pending_proto_updates:
+            dev = self._proto_bank.device
+            d_emb, n_cols = int(self._proto_bank.shape[0]), int(self._proto_bank.shape[1])
+            sum_vecs = torch.zeros(d_emb, n_cols, device=dev, dtype=torch.float32)
+            counts = torch.zeros(n_cols, device=dev, dtype=torch.float32)
+            for cols_t, protos_t in self._pending_proto_updates:
+                c_dev = cols_t.to(device=dev)
+                p_dev = protos_t.to(device=dev, dtype=torch.float32).t()
+                sum_vecs.index_add_(1, c_dev, p_dev)
+                counts.index_add_(0, c_dev, torch.ones(len(c_dev), device=dev, dtype=torch.float32))
+            self._pending_proto_updates = []
+            if dist.is_available() and dist.is_initialized():
+                dist.all_reduce(sum_vecs, op=dist.ReduceOp.SUM)
+                dist.all_reduce(counts, op=dist.ReduceOp.SUM)
+            active = counts > 0
+            if active.any():
+                mean_new = F.normalize(sum_vecs[:, active] / counts[active].unsqueeze(0).clamp(min=1.0), dim=0)
+                ema = float(self.p.persistent_proto_ema)
+                was_init = self._proto_init[active]
+                updated = torch.where(
+                    was_init.unsqueeze(0),
+                    F.normalize(ema * self._proto_bank[:, active] + (1.0 - ema) * mean_new, dim=0),
+                    mean_new,
+                )
+                self._proto_bank[:, active] = updated
+                self._proto_init[active] = True
+        if self._crp_state is None or self._crp_pending_dev is None:
             return None
         stats = self._crp_state.synchronize_pending(self._crp_pending_dev)
         self._crp_pending_dev = None

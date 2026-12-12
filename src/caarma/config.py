@@ -130,6 +130,7 @@ class OptimConfig(_StrictConfigModel):
     epochs: StrictIntVal = 30
     val_every_n_epochs: StrictIntVal = Field(default=1, json_schema_extra=_no_hash())
     val_dense_from_epoch: Optional[StrictIntVal] = Field(default=None, json_schema_extra=_no_hash())
+    stop_after_epoch: Optional[StrictIntVal] = Field(default=None, json_schema_extra=_no_hash())
 
     @model_validator(mode="after")
     def _check(self) -> OptimConfig:
@@ -149,6 +150,8 @@ class OptimConfig(_StrictConfigModel):
             raise ValueError("optim.val_every_n_epochs must be >= 1")
         if self.val_dense_from_epoch is not None and self.val_dense_from_epoch < 0:
             raise ValueError("optim.val_dense_from_epoch must be >= 0")
+        if self.stop_after_epoch is not None and self.stop_after_epoch < 0:
+            raise ValueError("optim.stop_after_epoch must be >= 0")
         return self
 
 
@@ -389,6 +392,12 @@ _OMIT_DEFAULT_COMPONENT_PARAMS: dict[str, dict[str, Any]] = {
         "crp_creation_mass_policy": "popularity",
         "crp_fixed_bank": False,
         "crp_bank_size": 4,
+        "persistent_proto_mode": "none",
+        "persistent_proto_alpha": 0.5,
+        "persistent_proto_ema": 0.9,
+        "persistent_negatives": True,
+        "fresh_parent_paths": False,
+        "fresh_history_size": 4,
     },
 }
 

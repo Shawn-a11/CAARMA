@@ -503,6 +503,12 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
     crp_creation_mass_policy: Literal["popularity", "count"] = "popularity"
     crp_fixed_bank: StrictBoolVal = False
     crp_bank_size: StrictIntVal = 4
+    persistent_proto_mode: Literal["none", "ema_proto"] = "none"
+    persistent_proto_alpha: StrictFloatVal = 0.5
+    persistent_proto_ema: StrictFloatVal = 0.9
+    persistent_negatives: StrictBoolVal = True
+    fresh_parent_paths: StrictBoolVal = False
+    fresh_history_size: StrictIntVal = 4
     seed: StrictIntVal = 42
 
     @model_validator(mode="after")
@@ -540,6 +546,12 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "crp_topk, crp_max_factor, crp_bank_size must be >= 1")
         if self.crp_max_identities is not None and self.crp_max_identities < 1:
             raise ValueError(where + "crp_max_identities must be >= 1 when provided")
+        if not 0.0 <= self.persistent_proto_alpha <= 1.0:
+            raise ValueError(where + "persistent_proto_alpha must lie in [0, 1]")
+        if not 0.0 <= self.persistent_proto_ema < 1.0:
+            raise ValueError(where + "persistent_proto_ema must lie in [0, 1)")
+        if self.fresh_history_size < 1:
+            raise ValueError(where + "fresh_history_size must be >= 1")
         return self
 
 
