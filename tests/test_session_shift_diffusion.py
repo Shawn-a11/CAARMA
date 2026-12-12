@@ -718,7 +718,6 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         import random
 
         import torch
-        from tools.audit_crp_occupancy import _find_synth_states
 
         from caarma.components.losses import AMSoftmax, AMSoftmaxParams
         from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
@@ -802,10 +801,11 @@ class SessionShiftRuntimeTest(unittest.TestCase):
             assert ep_sum is not None
             self.assertIn("crp_exposure_gini", ep_sum)
 
-        # Checkpoint roundtrip + audit_crp_occupancy discovery
+        # Checkpoint roundtrip + audit_crp_occupancy compatibility keys
         ckpt = gen.checkpoint_state()
         assert ckpt is not None
-        self.assertEqual(len(_find_synth_states(ckpt)), 1)
+        self.assertIn("crp_state", ckpt)
+        self.assertTrue({"pair_visits", "pair_col", "max_cols"}.issubset(set(ckpt["crp_state"].keys())))
         gen2 = SessionShiftDiffusion(params, mid_dim=dim)
         gen2.restore_checkpoint_state(ckpt, torch.device("cpu"))
         assert gen2._crp_state is not None

@@ -277,7 +277,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
                 creation_mass_policy=str(self.p.crp_creation_mass_policy),
             )
         self._crp_state.lifecycle_epoch = int(self._current_epoch)
-        self._crp_state.refresh_pairs(classifier_weights)
+        self._crp_state.rebuild_pairing(classifier_weights)
         if self.p.crp_fixed_bank:
             t_low, t_high = self.p.slerp_range
             self._crp_state.seed_fixed_bank(
