@@ -153,7 +153,6 @@ class P0PersistentSupervisionTest(unittest.TestCase):
             "encoder.params.num_blocks=2",
             "encoder.params.output_size=32",
             "encoder.params.embedding_dim=24",
-            "encoder.params.linear_units=64",
         ]
         cfg_b0 = load_config(ROOT / "configs/experiments/vox1_100_b0.yaml", overrides=tiny_ovr, validate_components=True)
         cfg_e = load_config(ROOT / "configs/experiments/vox1_100_prepool_pcrp_b05.yaml", overrides=tiny_ovr, validate_components=True)
