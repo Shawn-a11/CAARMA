@@ -149,13 +149,19 @@ class P0PersistentSupervisionTest(unittest.TestCase):
             from caarma.train import CaarmaTask, _prepare_branch_checkpoint
         except ImportError as exc:
             self.skipTest(f"trainer dependency missing locally: {exc}")
-        cfg_b0 = load_config(ROOT / "configs/experiments/vox1_100_b0.yaml", validate_components=True)
-        cfg_e = load_config(ROOT / "configs/experiments/vox1_100_prepool_pcrp_b05.yaml", validate_components=True)
+        tiny_ovr = [
+            "encoder.params.num_blocks=2",
+            "encoder.params.output_size=32",
+            "encoder.params.embedding_dim=24",
+            "encoder.params.linear_units=64",
+        ]
+        cfg_b0 = load_config(ROOT / "configs/experiments/vox1_100_b0.yaml", overrides=tiny_ovr, validate_components=True)
+        cfg_e = load_config(ROOT / "configs/experiments/vox1_100_prepool_pcrp_b05.yaml", overrides=tiny_ovr, validate_components=True)
         task_b0 = CaarmaTask(cfg_b0, num_speakers=100)
         opt_b0 = task_b0.configure_optimizers()
         # Populate AdamW momentum buffers
-        wav = torch.randn(4, 16000)
-        lbl = torch.tensor([0, 1, 2, 3])
+        wav = torch.randn(2, 8000)
+        lbl = torch.tensor([0, 1])
         emb = task_b0.encoder(task_b0.features(wav))
         loss, _ = task_b0.loss.real(emb, lbl)
         loss.backward()

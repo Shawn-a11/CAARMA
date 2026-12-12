@@ -149,10 +149,11 @@ out = {
     "train_wall_seconds": wall,
     "gpu_hours": round((wall * int(cfg.compute.devices)) / 3600.0, 4),
     "best_eer": res.get("best_eer"),
-    "best_epoch": res.get("best_epoch"),
-    "last5_eer_mean": res.get("last5_eer_mean"),
-    "swa_last_5_eer": (res.get("swa_last_5") or {}).get("eer"),
-    "last_epoch": (res.get("epochs") or [{}])[-1] if res.get("epochs") else {},
+    "avg_last_5_eer": res.get("avg_last_5_eer"),
+    "swa_last_5_eer": res.get("swa_last_5_eer"),
+    "swa_last_5_min_dcf_1e2": res.get("swa_last_5_min_dcf_1e2"),
+    "swa_last_5_breakdown": res.get("swa_last_5_breakdown"),
+    "last_epoch": (res.get("epoch_history") or [{}])[-1] if res.get("epoch_history") else {},
     "last_generator_stats": last_gen,
 }
 print(json.dumps(out, indent=2))
