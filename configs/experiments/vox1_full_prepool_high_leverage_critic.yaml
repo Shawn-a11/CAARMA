@@ -1,0 +1,26 @@
+# Dual-Layer Stacked Pre-Pooling AdaIN/FiLM + CRP Top-4 + 192-D Projection-MLP-D Switch.
+# Keeps decoupled_real_softmax=true and caps adversarial weight at lambda_cap=0.015 so Projection-MLP-D
+# acts as an upper-manifold guardrail without compressing test_erank below B0.
+
+base: vox1_full_prepool_high_leverage.yaml
+name: vox1_full_prepool_high_leverage_critic
+
+critic:
+  name: projection_mlp_d
+  params:
+    hidden: 256
+    dropout: 0.1
+    lr: 2.0e-3
+    betas: [0.5, 0.999]
+    schedule: paired
+    reduction: mean
+    g_mode: fake_only
+    lambda_mode: dynamic
+    lambda_init: 0.015
+    lambda_floor: 1.0e-4
+    lambda_cap: 0.015
+    init_logit_scale: 4.0
+
+output:
+  title: vox1_full_prepool_high_leverage_critic
+  save_top_k: 1

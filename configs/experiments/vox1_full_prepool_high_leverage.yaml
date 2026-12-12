@@ -1,0 +1,46 @@
+# High-Leverage Pre-Pooling AdaIN/FiLM Multi-Session Virtual Speakers (Ep 16->29 Branch + Fair Cosine LR).
+# Calibrated 4-lever upgrade targeting unaveraged Single Best EER < 3.09% and p < 0.05 on Vox1-O:
+#   1. Fair Ep 16->29 cosine annealing (1e-3 -> 1e-5) paired against vox1_b0_cosine_ep16.yaml.
+#   2. Restores AdaIN/FiLM shift_scale=1.0 (keeping +/-0.7 log-std clamp) + long-short asymmetric cropping
+#      (full 3.0s enrollment vs ~1.2s short queries) + time/channel SpecAugment masking to pull virt_xvid_cos
+#      from 0.78-0.80 back to the realistic 0.50-0.62 cross-video band and attack <4s short-utterance FRR.
+#   3. CRP-style Top-4 hard-negative partner pairing + M=3 recordings per virtual speaker with LOO cross-session
+#      prototypes (each recording targets L2-normalized mean of the other 2 recordings) at synthetic.weight=0.09.
+#   4. Critic defaults to none here for clean attribution; enable vox1_full_prepool_high_leverage_critic.yaml if
+#      Fixed 3.02 confirms late-epoch Projection-MLP-D gains.
+
+base: vox1_full_prepool_film_ep8.yaml
+name: vox1_full_prepool_high_leverage
+
+generator:
+  params:
+    fit_epoch: 16
+    refit_every_epochs: 4
+    affine_film: true
+    log_std_clamp: 0.7
+    shift_scale: 1.0
+    ramp_epochs: 2
+    ramp_start_scale: 0.35
+    invariance_weight: 0.06
+    cross_session_proto: true
+    disjoint_halves: true
+    asymmetric_crop: true
+    short_crop_range: [0.35, 0.50]
+    time_mask_ratio: 0.15
+    channel_mask_ratio: 0.15
+    hard_pair_topk: 4
+    sessions_per_virtual: 3
+
+synthetic:
+  weight: 0.09
+  shared_softmax: true
+  shared_start_epoch: 16
+  decoupled_real_softmax: true
+
+optim:
+  cosine_start_epoch: 16
+  min_lr: 1.0e-5
+
+output:
+  title: vox1_full_prepool_high_leverage
+  save_top_k: 1

@@ -488,6 +488,10 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
     cross_session_proto: StrictBoolVal = False
     disjoint_halves: StrictBoolVal = False
     channel_mask_ratio: StrictFloatVal = 0.0
+    time_mask_ratio: StrictFloatVal = 0.0
+    asymmetric_crop: StrictBoolVal = False
+    short_crop_range: tuple[StrictFloatVal, StrictFloatVal] = (0.35, 0.50)
+    hard_pair_topk: StrictIntVal = 0
     affine_film: StrictBoolVal = False
     log_std_clamp: StrictFloatVal = 0.7
     seed: StrictIntVal = 42
@@ -513,8 +517,12 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "sessions_per_virtual must be >= 2")
         if not 0.0 < self.slerp_range[0] <= self.slerp_range[1] < 1.0:
             raise ValueError(where + "slerp_range must satisfy 0 < low <= high < 1")
-        if not 0.0 <= self.channel_mask_ratio < 0.8:
-            raise ValueError(where + "channel_mask_ratio must lie in [0, 0.8)")
+        if not 0.0 <= self.channel_mask_ratio < 0.8 or not 0.0 <= self.time_mask_ratio < 0.8:
+            raise ValueError(where + "channel_mask_ratio and time_mask_ratio must lie in [0, 0.8)")
+        if not 0.0 < self.short_crop_range[0] <= self.short_crop_range[1] <= 1.0:
+            raise ValueError(where + "short_crop_range must satisfy 0 < low <= high <= 1")
+        if self.hard_pair_topk < 0:
+            raise ValueError(where + "hard_pair_topk must be >= 0")
         if not 0.0 < self.log_std_clamp <= 2.0:
             raise ValueError(where + "log_std_clamp must lie in (0, 2.0]")
         return self
@@ -745,6 +753,8 @@ class OptimSchema(_StrictModel):
     decay_after_epoch: StrictIntVal | None = 16
     step_size_epochs: StrictIntVal | None = None
     decay_gamma: StrictFloatVal = 0.5
+    cosine_start_epoch: StrictIntVal | None = None
+    min_lr: StrictFloatVal | None = None
     epochs: StrictIntVal = 30
 
     @model_validator(mode="after")
@@ -753,6 +763,10 @@ class OptimSchema(_StrictModel):
             raise ValueError("optim.step_size_epochs must be >= 1")
         if self.step_size_epochs is not None and self.decay_after_epoch is not None:
             raise ValueError("optim: set either step_size_epochs (StepLR) or decay_after_epoch (single decay), not both")
+        if self.cosine_start_epoch is not None and (self.cosine_start_epoch < 0 or self.cosine_start_epoch >= self.epochs):
+            raise ValueError("optim.cosine_start_epoch must lie in [0, epochs)")
+        if self.min_lr is not None and (self.min_lr < 0 or self.min_lr > self.lr):
+            raise ValueError("optim.min_lr must lie in [0, lr]")
         return self
 
 

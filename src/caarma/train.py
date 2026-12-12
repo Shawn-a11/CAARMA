@@ -34,7 +34,7 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.strategies import DDPStrategy
 
 import caarma.components  # noqa: F401  (registers implementations)
-from caarma.config import ExperimentConfig, load_config, run_hash, run_id, to_dict
+from caarma.config import ExperimentConfig, load_config, optimizer_learning_rate, run_hash, run_id, to_dict
 from caarma.distributed import DeferredBucketAllReduce
 from caarma.registry import ConfigError, build
 from caarma.slurm import is_single_task_slurm_ddp
@@ -49,26 +49,6 @@ def _find_repo_root() -> Path:
 
 
 ROOT = _find_repo_root()
-
-
-def optimizer_learning_rate(
-    base_lr,
-    update_step,
-    warmup_steps,
-    current_epoch,
-    decay_after_epoch,
-    decay_gamma,
-    step_size_epochs=None,
-):
-    """Pre-update LR: linear warm-up by update count, plus either StepLR (3.09) or single-milestone decay (3.11)."""
-    warmup = min(1.0, float(update_step + 1) / float(max(1, warmup_steps))) if warmup_steps else 1.0
-    if step_size_epochs is not None:
-        decay = float(decay_gamma) ** (int(current_epoch) // int(step_size_epochs))
-    elif decay_after_epoch is not None and int(current_epoch) >= int(decay_after_epoch):
-        decay = float(decay_gamma)
-    else:
-        decay = 1.0
-    return float(base_lr) * warmup * decay
 
 
 def count_speakers(manifest: str) -> int:
@@ -117,24 +97,68 @@ class CaarmaTask(LightningModule):
     # ------------------------------------------------------------------ training
     def _lr(self, base, count, warmup):
         o = self.config.optim
-        return optimizer_learning_rate(base, int(count.item()), warmup, self.current_epoch,
-                                       o.decay_after_epoch, o.decay_gamma, o.step_size_epochs)
+        return optimizer_learning_rate(
+            base,
+            int(count.item()),
+            warmup,
+            self.current_epoch,
+            o.decay_after_epoch,
+            o.decay_gamma,
+            o.step_size_epochs,
+            cosine_start_epoch=o.cosine_start_epoch,
+            min_lr=o.min_lr,
+            total_epochs=o.epochs,
+        )
+
+    def _prepool_critic_tensors(self, shifted_embedding: torch.Tensor, label: torch.Tensor, virt_batch=None):
+        """Extract 192-D fake embeddings and conditions from pre-pooling outputs for critic D/G steps."""
+        if getattr(self.generator, "virtual_speakers", False):
+            if virt_batch is None:
+                virt_batch, _ = self.generator.build_virtual_batch(
+                    shifted_embedding, self.loss.W, log_metrics=False
+                )
+            if isinstance(virt_batch, (list, tuple)):
+                fake_emb = torch.cat([vb.embeddings for vb in virt_batch], dim=0)
+                fake_cond = torch.cat(
+                    [vb.class_weights[:, vb.labels].detach().t() for vb in virt_batch], dim=0
+                )
+                return fake_emb, fake_cond
+            return virt_batch.embeddings, virt_batch.class_weights[:, virt_batch.labels].detach().t()
+        return shifted_embedding, self.loss.W[:, label].detach().t()
 
     def _d_step(self, opt_d, waveform, label):
         self.toggle_optimizer(opt_d)
+        pre_pooling = getattr(self.generator, "pre_pooling", False)
+        fake_emb = None
+        fake_cond = None
         with torch.no_grad():
-            embedding = self.encoder(self.features(waveform))
-            synthetic = self.generator.generate(embedding, label, self.loss.W)
-        if synthetic is None:
+            if pre_pooling:
+                modes = (self.features.training, self.encoder.training)
+                self.features.eval()
+                self.encoder.eval()
+                try:
+                    feat = self.features(waveform)
+                    embedding, shifted_embedding = self.encoder.forward_with_mid_shift(
+                        feat, self.generator.layer_idx, self.generator.make_mid_shift
+                    )
+                    if shifted_embedding is not None:
+                        fake_emb, fake_cond = self._prepool_critic_tensors(shifted_embedding, label)
+                finally:
+                    self.features.train(modes[0])
+                    self.encoder.train(modes[1])
+            else:
+                embedding = self.encoder(self.features(waveform))
+                synthetic = self.generator.generate(embedding, label, self.loss.W)
+                if synthetic is not None:
+                    fake_emb = synthetic.embeddings
+                    fake_cond = synthetic.class_weights[:, synthetic.labels].detach().t()
+        if fake_emb is None or fake_cond is None:
             self.untoggle_optimizer(opt_d)
             return None
         opt_d.zero_grad()
         if getattr(self.critic, "requires_condition", False):
-            self.critic.set_conditions(
-                self.loss.W[:, label].detach().t(),
-                synthetic.class_weights[:, synthetic.labels].detach().t(),
-            )
-        d_loss = self.critic.d_loss(embedding, synthetic.embeddings)
+            self.critic.set_conditions(self.loss.W[:, label].detach().t(), fake_cond)
+        d_loss = self.critic.d_loss(embedding, fake_emb)
         self.manual_backward(d_loss)
         lr = self._lr(self.critic.p.lr, self.discriminator_update_count, 0)
         for group in opt_d.param_groups:
@@ -170,6 +194,8 @@ class CaarmaTask(LightningModule):
         shared = (synthetic is not None and self.config.synthetic.shared_softmax
                   and self.current_epoch >= self.config.synthetic.shared_start_epoch)
         syn_loss = None
+        critic_emb = None
+        critic_cond = None
         if pre_pooling and shifted_embedding is not None:
             if getattr(self.generator, "virtual_speakers", False):
                 virt_batch, inv_loss = self.generator.build_virtual_batch(shifted_embedding, self.loss.W)
@@ -184,10 +210,14 @@ class CaarmaTask(LightningModule):
                 else:
                     real_loss, syn_loss, acc = self.loss.shared(embedding, label, virt_batch, decouple_real=decouple)
                 total = real_loss + self.synthetic_weight * syn_loss + inv_loss
+                critic_emb, critic_cond = self._prepool_critic_tensors(
+                    shifted_embedding, label, virt_batch=virt_batch
+                )
             else:
                 syn_loss, _ = self.loss.real(shifted_embedding, label)
                 inv_loss = self.generator.invariance_loss(embedding, shifted_embedding)
                 total = total + self.synthetic_weight * syn_loss + inv_loss
+                critic_emb, critic_cond = self._prepool_critic_tensors(shifted_embedding, label)
             self.log("am_loss_syn", syn_loss, prog_bar=True, sync_dist=False)
             self.log("invariance_loss", inv_loss, prog_bar=False, sync_dist=False)
             gen_metrics = self.generator.batch_metrics() if hasattr(self.generator, "batch_metrics") else None
@@ -223,17 +253,17 @@ class CaarmaTask(LightningModule):
             if gen_metrics:
                 for key, value in gen_metrics.items():
                     self.log(f"generator_{key}", float(value), sync_dist=False)
-            if self.critic.active:
-                if getattr(self.critic, "requires_condition", False):
-                    self.critic.set_conditions(
-                        self.loss.W[:, label].detach().t(),
-                        critic_view.class_weights[:, critic_view.labels].detach().t(),
-                    )
-                g_loss = self.critic.g_loss(embedding, critic_view.embeddings)
-                lambda_adv = self.critic.adversarial_weight(self.current_epoch, real_loss, g_loss)
-                total = total + lambda_adv * g_loss
-                self.log("g_loss", g_loss, prog_bar=True, sync_dist=False)
-                self.log("lambda_adv", float(lambda_adv), sync_dist=False)
+            if critic_view is not None:
+                critic_emb = critic_view.embeddings
+                critic_cond = critic_view.class_weights[:, critic_view.labels].detach().t()
+        if self.critic.active and critic_emb is not None and critic_cond is not None:
+            if getattr(self.critic, "requires_condition", False):
+                self.critic.set_conditions(self.loss.W[:, label].detach().t(), critic_cond)
+            g_loss = self.critic.g_loss(embedding, critic_emb)
+            lambda_adv = self.critic.adversarial_weight(self.current_epoch, real_loss, g_loss)
+            total = total + lambda_adv * g_loss
+            self.log("g_loss", g_loss, prog_bar=True, sync_dist=False)
+            self.log("lambda_adv", float(lambda_adv), sync_dist=False)
         structure = self.structure(embedding, label)
         total = total + structure
         for key, value in (self.structure.stats() or {}).items():

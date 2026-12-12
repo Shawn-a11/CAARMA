@@ -509,6 +509,118 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertIsNotNone(mid_frames.grad)
         self.assertIsNotNone(prefix0.grad)
 
+    def test_high_leverage_cosine_asym_crop_hard_pair_m3_and_prepool_critic(self):
+        import torch
+        import torch.nn.functional as F
+
+        from caarma.components.critics import ProjectionMLPCritic, ProjectionMLPParams
+        from caarma.components.losses import AMSoftmax, AMSoftmaxParams
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+        from caarma.config import optimizer_learning_rate
+
+        # 1. Verify Ep 16->29 cosine annealing matches B0 exactly through Ep 15 and decays 1e-3 -> 1e-5 smoothly
+        for ep in (0, 5, 15):
+            lr_step = optimizer_learning_rate(2e-3, 3000, 2000, ep, 16, 0.5)
+            lr_cos = optimizer_learning_rate(
+                2e-3, 3000, 2000, ep, 16, 0.5, cosine_start_epoch=16, min_lr=1e-5, total_epochs=30
+            )
+            self.assertAlmostEqual(lr_step, lr_cos, places=10)
+        self.assertAlmostEqual(
+            optimizer_learning_rate(2e-3, 3000, 2000, 16, 16, 0.5, cosine_start_epoch=16, min_lr=1e-5, total_epochs=30),
+            1e-3,
+            places=8,
+        )
+        lr_mid = optimizer_learning_rate(2e-3, 3000, 2000, 22, 16, 0.5, cosine_start_epoch=16, min_lr=1e-5, total_epochs=30)
+        self.assertTrue(1e-5 < lr_mid < 1e-3)
+        self.assertAlmostEqual(
+            optimizer_learning_rate(2e-3, 3000, 2000, 29, 16, 0.5, cosine_start_epoch=16, min_lr=1e-5, total_epochs=30),
+            1e-5,
+            places=8,
+        )
+
+        # 2. Verify M=3 + asymmetric_crop + time_mask_ratio + hard_pair_topk=4 + LOO 3-view prototypes
+        torch.manual_seed(53)
+        dim, emb_dim, n_spk = 16, 24, 12
+        summaries, labels, vids = [], [], []
+        for spk in range(n_spk):
+            base_mu = torch.randn(dim)
+            base_ls = torch.randn(dim) * 0.2
+            for v in range(3):
+                for _ in range(2):
+                    summaries.append(torch.cat([base_mu + torch.randn(dim) * 0.2, base_ls + torch.randn(dim) * 0.1]))
+                    labels.append(spk)
+                    vids.append(spk * 100 + v)
+        params = SessionShiftDiffusionParams(
+            layer_idx=2,
+            mode="cfm",
+            fit_epoch=16,
+            hidden=64,
+            cfm_steps=40,
+            cfm_batch=32,
+            sample_steps=4,
+            shift_scale=1.0,
+            ramp_epochs=0,
+            invariance_weight=0.06,
+            virtual_speakers=True,
+            sessions_per_virtual=3,
+            slerp_range=(0.3, 0.7),
+            cross_session_proto=True,
+            disjoint_halves=True,
+            asymmetric_crop=True,
+            short_crop_range=(0.35, 0.50),
+            time_mask_ratio=0.15,
+            channel_mask_ratio=0.15,
+            hard_pair_topk=4,
+            affine_film=True,
+            seed=23,
+        )
+        gen = SessionShiftDiffusion(params, mid_dim=dim)
+        state, _ = gen.fit_sessions(torch.stack(summaries), torch.tensor(labels), torch.tensor(vids))
+        gen.load_state(state)
+
+        loss_fn = AMSoftmax(AMSoftmaxParams(margin=0.2, scale=30.0), embedding_dim=emb_dim, num_speakers=n_spk)
+        gen.on_epoch_start(16, loss_fn.W)
+        batch_labels = torch.arange(9, dtype=torch.long)
+        gen.begin_batch(16, 0, 0, {"mapped_id": batch_labels})
+        mid_frames = torch.randn(9, 24, dim, requires_grad=True)
+        prefix0 = torch.randn(9, 24, dim, requires_grad=True)
+        # Hard partner indices never collide with self speaker
+        a_idx = torch.arange(3)
+        b_idx = gen._select_partner_indices(mid_frames, batch_labels, a_idx, mid_frames.device)
+        self.assertTrue((batch_labels[a_idx] != batch_labels[b_idx]).all())
+
+        out = gen.make_mid_shift(mid_frames, prefix_out=[prefix0, mid_frames])
+        assert isinstance(out, dict)
+        shifted_emb = torch.randn(9, emb_dim, requires_grad=True)
+        real_emb = torch.randn(9, emb_dim, requires_grad=True)
+        virt_batches, inv_loss = gen.build_virtual_batch(shifted_emb, loss_fn.W)
+        self.assertIsInstance(virt_batches, list)
+        self.assertEqual(len(virt_batches), 3)  # M=3 recordings per virtual speaker
+        real_loss, syn_0, _ = loss_fn.shared(real_emb, batch_labels, virt_batches[0], decouple_real=True)
+        syn_losses = [syn_0] + [
+            loss_fn.shared(real_emb, batch_labels, vb, decouple_real=True)[1] for vb in virt_batches[1:]
+        ]
+
+        # 3. Verify pre-pooling ProjectionMLPCritic D/G wiring + detect_anomaly autograd
+        critic = ProjectionMLPCritic(ProjectionMLPParams(hidden=32, lambda_cap=0.015), embedding_dim=emb_dim)
+        fake_emb = torch.cat([vb.embeddings for vb in virt_batches], dim=0)
+        fake_cond = torch.cat([vb.class_weights[:, vb.labels].detach().t() for vb in virt_batches], dim=0)
+        real_cond = loss_fn.W[:, batch_labels].detach().t()
+        critic.set_conditions(real_cond, fake_cond)
+        d_loss = critic.d_loss(real_emb.detach(), fake_emb.detach())
+        with torch.autograd.set_detect_anomaly(True):
+            d_loss.backward()
+        critic.zero_grad(set_to_none=True)
+        critic.set_conditions(real_cond, fake_cond)
+        g_loss = critic.g_loss(real_emb, fake_emb)
+        total = real_loss + 0.09 * (sum(syn_losses) / 3.0) + inv_loss + 0.015 * g_loss
+        with torch.autograd.set_detect_anomaly(True):
+            total.backward()
+        self.assertIsNotNone(shifted_emb.grad)
+        self.assertIsNotNone(real_emb.grad)
+        self.assertTrue(torch.isfinite(shifted_emb.grad).all())
+        self.assertGreater(float(F.normalize(shifted_emb.grad, dim=1).norm().item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

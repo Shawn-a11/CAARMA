@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 from collections.abc import Sequence
@@ -124,6 +125,8 @@ class OptimConfig(_StrictConfigModel):
     decay_after_epoch: Optional[StrictIntVal] = 16
     step_size_epochs: Optional[StrictIntVal] = Field(default=None, json_schema_extra={"omit_if_none": True})
     decay_gamma: StrictFloatVal = 0.5
+    cosine_start_epoch: Optional[StrictIntVal] = Field(default=None, json_schema_extra={"omit_if_none": True})
+    min_lr: Optional[StrictFloatVal] = Field(default=None, json_schema_extra={"omit_if_none": True})
     epochs: StrictIntVal = 30
 
     @model_validator(mode="after")
@@ -136,6 +139,10 @@ class OptimConfig(_StrictConfigModel):
             raise ValueError("optim.step_size_epochs must be >= 1")
         if self.step_size_epochs is not None and self.decay_after_epoch is not None:
             raise ValueError("optim: set either step_size_epochs (StepLR) or decay_after_epoch (single decay), not both")
+        if self.cosine_start_epoch is not None and (self.cosine_start_epoch < 0 or self.cosine_start_epoch >= self.epochs):
+            raise ValueError("optim.cosine_start_epoch must lie in [0, epochs)")
+        if self.min_lr is not None and (self.min_lr < 0 or self.min_lr > self.lr):
+            raise ValueError("optim.min_lr must lie in [0, lr]")
         return self
 
 
@@ -416,6 +423,40 @@ def run_id(config: ExperimentConfig) -> str:
     return f"{config.name}-{run_hash(config)[:8]}"
 
 
+def optimizer_learning_rate(
+    base_lr,
+    update_step,
+    warmup_steps,
+    current_epoch,
+    decay_after_epoch,
+    decay_gamma,
+    step_size_epochs=None,
+    cosine_start_epoch=None,
+    min_lr=None,
+    total_epochs=None,
+):
+    """Pre-update LR: linear warm-up by update count, plus StepLR, single-milestone decay, or Ep-tail cosine annealing."""
+    warmup = min(1.0, float(update_step + 1) / float(max(1, warmup_steps))) if warmup_steps else 1.0
+    if cosine_start_epoch is not None and int(current_epoch) >= int(cosine_start_epoch):
+        start_mult = float(decay_gamma) if (
+            decay_after_epoch is not None and int(current_epoch) >= int(decay_after_epoch)
+        ) else 1.0
+        start_lr = float(base_lr) * start_mult
+        target_min = 1.0e-5 if min_lr is None else float(min_lr)
+        last_epoch = max(int(total_epochs or 30) - 1, int(cosine_start_epoch) + 1)
+        span = max(last_epoch - int(cosine_start_epoch), 1)
+        progress = min(1.0, max(0.0, float(int(current_epoch) - int(cosine_start_epoch)) / float(span)))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return float(target_min + (start_lr - target_min) * cosine) * warmup
+    if step_size_epochs is not None:
+        decay = float(decay_gamma) ** (int(current_epoch) // int(step_size_epochs))
+    elif decay_after_epoch is not None and int(current_epoch) >= int(decay_after_epoch):
+        decay = float(decay_gamma)
+    else:
+        decay = 1.0
+    return float(base_lr) * warmup * decay
+
+
 __all__ = [
     "Component",
     "ComputeConfig",
@@ -427,6 +468,7 @@ __all__ = [
     "SyntheticLossConfig",
     "export_json_schema",
     "load_config",
+    "optimizer_learning_rate",
     "run_hash",
     "run_id",
     "to_dict",

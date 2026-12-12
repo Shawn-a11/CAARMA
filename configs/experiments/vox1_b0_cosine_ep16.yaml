@@ -1,0 +1,14 @@
+# Fair B0 Pure-MFA Cosine Annealing Control (Ep 16->29: lr 1e-3 -> 1e-5).
+# Branches from shared_b0_ep15_end.ckpt (before_ep16.ckpt) and applies exact cosine annealing over Ep 16..29
+# so any unaveraged EER improvement on high-leverage pre-pooling runs has a matched-LR B0 baseline (~20m on A100).
+
+base: no_synthetic.yaml
+name: vox1_b0_cosine_ep16
+
+optim:
+  cosine_start_epoch: 16
+  min_lr: 1.0e-5
+
+output:
+  title: vox1_b0_cosine_ep16
+  save_top_k: 1
