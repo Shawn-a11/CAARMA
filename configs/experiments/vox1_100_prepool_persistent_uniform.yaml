@@ -1,0 +1,18 @@
+# 100-speaker Block-2 Pre-Pooling Persistent Uniform CRP (beta=0.0).
+# Separates identity creation count (crp_creation_mass_policy=count, max=400) from uniform exposure (beta=0.0).
+
+base: vox1_100_prepool_hl.yaml
+name: vox1_100_prepool_persistent_uniform
+
+generator:
+  params:
+    crp_mode: persistent_uniform
+    crp_alpha: 2.0
+    crp_beta: 0.0
+    crp_topk: 8
+    crp_max_identities: 400
+    crp_creation_mass_policy: count
+
+output:
+  title: vox1_100_prepool_persistent_uniform
+  save_top_k: 1

@@ -378,7 +378,18 @@ _OMIT_DEFAULT_COMPONENT_PARAMS: dict[str, dict[str, Any]] = {
         "spectrum_alpha": 1.0,
         "active_var_cutoff": 1.0,
         "subspace_residual": "isotropic",
-    }
+    },
+    "session_shift_diffusion": {
+        "crp_mode": "batch",
+        "crp_alpha": 1.0,
+        "crp_beta": 1.0,
+        "crp_topk": 4,
+        "crp_max_factor": 4,
+        "crp_max_identities": None,
+        "crp_creation_mass_policy": "popularity",
+        "crp_fixed_bank": False,
+        "crp_bank_size": 4,
+    },
 }
 
 

@@ -494,6 +494,15 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
     hard_pair_topk: StrictIntVal = 0
     affine_film: StrictBoolVal = False
     log_std_clamp: StrictFloatVal = 0.7
+    crp_mode: Literal["batch", "persistent_uniform", "persistent_crp", "persistent_powered_crp"] = "batch"
+    crp_alpha: StrictFloatVal = 1.0
+    crp_beta: StrictFloatVal = 1.0
+    crp_topk: StrictIntVal = 4
+    crp_max_factor: StrictIntVal = 4
+    crp_max_identities: Union[StrictIntVal, None] = None
+    crp_creation_mass_policy: Literal["popularity", "count"] = "popularity"
+    crp_fixed_bank: StrictBoolVal = False
+    crp_bank_size: StrictIntVal = 4
     seed: StrictIntVal = 42
 
     @model_validator(mode="after")
@@ -525,6 +534,12 @@ class SessionShiftDiffusionParamsSchema(_StrictModel):
             raise ValueError(where + "hard_pair_topk must be >= 0")
         if not 0.0 < self.log_std_clamp <= 2.0:
             raise ValueError(where + "log_std_clamp must lie in (0, 2.0]")
+        if self.crp_alpha <= 0 or not 0.0 <= self.crp_beta <= 1.0:
+            raise ValueError(where + "crp_alpha must be > 0 and crp_beta must lie in [0, 1]")
+        if self.crp_topk < 1 or self.crp_max_factor < 1 or self.crp_bank_size < 1:
+            raise ValueError(where + "crp_topk, crp_max_factor, crp_bank_size must be >= 1")
+        if self.crp_max_identities is not None and self.crp_max_identities < 1:
+            raise ValueError(where + "crp_max_identities must be >= 1 when provided")
         return self
 
 

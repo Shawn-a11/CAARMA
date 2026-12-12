@@ -1,0 +1,18 @@
+# 100-speaker Block-2 Pre-Pooling Persistent Powered CRP (beta=0.75).
+# Separates identity creation count (crp_creation_mass_policy=count, max=400) from sublinear exposure (beta=0.75).
+
+base: vox1_100_prepool_hl.yaml
+name: vox1_100_prepool_pcrp_b075
+
+generator:
+  params:
+    crp_mode: persistent_powered_crp
+    crp_alpha: 2.0
+    crp_beta: 0.75
+    crp_topk: 8
+    crp_max_identities: 400
+    crp_creation_mass_policy: count
+
+output:
+  title: vox1_100_prepool_pcrp_b075
+  save_top_k: 1

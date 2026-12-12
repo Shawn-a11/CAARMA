@@ -1,0 +1,18 @@
+# 100-speaker Block-2 Pre-Pooling Persistent CRP (beta=1.0).
+# Separates identity creation count (crp_creation_mass_policy=count, max=400) from linear rich-get-richer exposure (beta=1.0).
+
+base: vox1_100_prepool_hl.yaml
+name: vox1_100_prepool_crp_b1
+
+generator:
+  params:
+    crp_mode: persistent_crp
+    crp_alpha: 2.0
+    crp_beta: 1.0
+    crp_topk: 8
+    crp_max_identities: 400
+    crp_creation_mass_policy: count
+
+output:
+  title: vox1_100_prepool_crp_b1
+  save_top_k: 1

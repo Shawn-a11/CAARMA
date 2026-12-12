@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -36,6 +37,7 @@ from typing import Literal
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from tools.fresh_crp_state import PersistentSynthState
 
 from caarma.components.base import SyntheticGenerator
 from caarma.registry import ConfigError, register
@@ -141,6 +143,15 @@ class SessionShiftDiffusionParams:
     hard_pair_topk: int = 0
     affine_film: bool = False
     log_std_clamp: float = 0.7
+    crp_mode: Literal["batch", "persistent_uniform", "persistent_crp", "persistent_powered_crp"] = "batch"
+    crp_alpha: float = 1.0
+    crp_beta: float = 1.0
+    crp_topk: int = 4
+    crp_max_factor: int = 4
+    crp_max_identities: int | None = None
+    crp_creation_mass_policy: Literal["popularity", "count"] = "popularity"
+    crp_fixed_bank: bool = False
+    crp_bank_size: int = 4
     seed: int = 42
 
     def check(self) -> None:
@@ -174,6 +185,12 @@ class SessionShiftDiffusionParams:
             raise ConfigError("generator/session_shift_diffusion: hard_pair_topk must be >= 0")
         if not 0.0 < self.log_std_clamp <= 2.0:
             raise ConfigError("generator/session_shift_diffusion: log_std_clamp must lie in (0, 2.0]")
+        if self.crp_alpha <= 0 or not 0.0 <= self.crp_beta <= 1.0:
+            raise ConfigError("generator/session_shift_diffusion: crp_alpha > 0 and crp_beta in [0, 1]")
+        if self.crp_topk < 1 or self.crp_max_factor < 1 or self.crp_bank_size < 1:
+            raise ConfigError("generator/session_shift_diffusion: crp_topk, crp_max_factor, crp_bank_size >= 1")
+        if self.crp_max_identities is not None and self.crp_max_identities < 1:
+            raise ConfigError("generator/session_shift_diffusion: crp_max_identities must be >= 1")
 
 
 @register("generator", "session_shift_diffusion")
@@ -208,6 +225,10 @@ class SessionShiftDiffusion(SyntheticGenerator):
         self._last_metrics: dict[str, float] = {}
         self._epoch_metrics_sum: dict[str, float] = {}
         self._epoch_metrics_count = 0
+        self._epoch_audit_latest: dict[str, float] = {}
+        self._crp_state: PersistentSynthState | None = None
+        self._prefix_bank: dict[int, deque[tuple[torch.Tensor, ...]]] = {}
+        self._crp_pending_dev: torch.device | None = None
 
     def should_fit_at_epoch(self, epoch: int) -> bool:
         if epoch < self.fit_epoch:
@@ -221,14 +242,60 @@ class SessionShiftDiffusion(SyntheticGenerator):
     def is_active_at_epoch(self, epoch: int) -> bool:
         return epoch >= self.fit_epoch and bool(self._runtime["fitted"])
 
+    def _is_persistent_crp(self) -> bool:
+        return bool(self.p.virtual_speakers and self.p.crp_mode != "batch")
+
+    def _resolved_crp_policy(self) -> tuple[str, float]:
+        if self.p.crp_mode == "persistent_uniform":
+            return "uniform", 0.0
+        if self.p.crp_mode == "persistent_crp":
+            return "powered", 1.0
+        return "powered", float(self.p.crp_beta)
+
+    def _init_or_sync_crp(self, classifier_weights: torch.Tensor) -> None:
+        if not self._is_persistent_crp():
+            return
+        if not (torch.is_tensor(classifier_weights) and classifier_weights.ndim == 2 and classifier_weights.shape[1] >= 2):
+            return
+        num_real = int(classifier_weights.shape[1])
+        max_cols = (
+            int(self.p.crp_max_identities)
+            if self.p.crp_max_identities is not None
+            else int(num_real * self.p.crp_max_factor)
+        )
+        reuse_policy, reuse_power = self._resolved_crp_policy()
+        if self._crp_state is None:
+            self._crp_state = PersistentSynthState(
+                num_real=num_real,
+                max_cols=max_cols,
+                bank_size=int(self.p.crp_bank_size),
+                pair_strategy="crp",
+                crp_alpha=float(self.p.crp_alpha),
+                crp_topk=int(self.p.crp_topk),
+                reuse_policy=reuse_policy,
+                reuse_power=reuse_power,
+                creation_mass_policy=str(self.p.crp_creation_mass_policy),
+            )
+        self._crp_state.lifecycle_epoch = int(self._current_epoch)
+        self._crp_state.refresh_pairs(classifier_weights)
+        if self.p.crp_fixed_bank:
+            t_low, t_high = self.p.slerp_range
+            self._crp_state.seed_fixed_bank(
+                max_cols, slerp_low=float(t_low), slerp_high=float(t_high), seed=int(self.p.seed)
+            )
+        self._epoch_audit_latest = self._crp_state.occupancy_audit()
+
     def on_epoch_start(self, epoch: int, classifier_weights: torch.Tensor) -> None:
         self._current_epoch = int(epoch)
         self._epoch_metrics_sum = {}
         self._epoch_metrics_count = 0
+        self._epoch_audit_latest = {}
+        self._crp_pending_dev = None
         if torch.is_tensor(classifier_weights) and classifier_weights.ndim == 2 and classifier_weights.shape[1] >= 2:
             self._real_w_norm = F.normalize(classifier_weights.detach().float().t(), dim=1).cpu()
         else:
             self._real_w_norm = None
+        self._init_or_sync_crp(classifier_weights)
 
     def begin_batch(self, epoch: int, batch_idx: int, rank: int, batch: dict | None = None) -> None:
         self._batch_labels = None
@@ -483,21 +550,41 @@ class SessionShiftDiffusion(SyntheticGenerator):
 
     def checkpoint_state(self) -> dict | None:
         st = self.state_tensors()
-        if st is None:
+        if st is None and self._crp_state is None:
             return None
-        return {
-            "mid_dim": self.mid_dim,
-            "stat_dim": self.stat_dim,
-            "tensors": {k: v.detach().cpu() for k, v in st.items()},
-        }
+        payload: dict[str, object] = {}
+        if st is not None:
+            payload["mid_dim"] = self.mid_dim
+            payload["stat_dim"] = self.stat_dim
+            payload["tensors"] = {k: v.detach().cpu() for k, v in st.items()}
+        if self._crp_state is not None:
+            payload["crp_state"] = self._crp_state.state_dict()
+        return payload
 
     def restore_checkpoint_state(self, state: dict | None, device: torch.device) -> None:
         if state is None:
             return
-        self.mid_dim = int(state.get("mid_dim", self.mid_dim))
-        self.stat_dim = int(state.get("stat_dim", self.mid_dim * 2 if self.affine_film else self.mid_dim))
-        tensors = {k: v.to(device) for k, v in state["tensors"].items()}
-        self.load_state(tensors)
+        if "tensors" in state:
+            self.mid_dim = int(state.get("mid_dim", self.mid_dim))
+            self.stat_dim = int(state.get("stat_dim", self.mid_dim * 2 if self.affine_film else self.mid_dim))
+            tensors = {k: v.to(device) for k, v in state["tensors"].items()}
+            self.load_state(tensors)
+        crp_sd = state.get("crp_state")
+        if isinstance(crp_sd, dict):
+            reuse_policy, reuse_power = self._resolved_crp_policy()
+            self._crp_state = PersistentSynthState(
+                num_real=int(crp_sd["num_real"]),
+                max_cols=int(crp_sd["max_cols"]),
+                bank_size=int(crp_sd.get("bank_size", self.p.crp_bank_size)),
+                pair_strategy=str(crp_sd.get("pair_strategy", "crp")),
+                crp_alpha=float(crp_sd.get("crp_alpha", self.p.crp_alpha)),
+                crp_topk=int(crp_sd.get("crp_topk", self.p.crp_topk)),
+                reuse_policy=str(crp_sd.get("reuse_policy", reuse_policy)),
+                reuse_power=float(crp_sd.get("reuse_power", reuse_power)),
+                creation_mass_policy=str(crp_sd.get("creation_mass_policy", self.p.crp_creation_mass_policy)),
+            )
+            self._crp_state.load_state_dict(crp_sd)
+            self._epoch_audit_latest = self._crp_state.occupancy_audit()
 
     def _ensure_device(self, device: torch.device) -> dict[str, torch.Tensor]:
         st: dict[str, torch.Tensor] = self._runtime["state"]  # type: ignore[assignment]
@@ -585,6 +672,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
         """Sample a detached cross-video channel shift (or full Layer-3 acoustic virtual speaker batch)."""
         if not self.is_active_at_epoch(self._current_epoch):
             return None
+        is_g_step = bool(torch.is_grad_enabled())
         device = mid_frames.device
         st = self._ensure_device(device)
         bsz = mid_frames.shape[0]
@@ -602,35 +690,135 @@ class SessionShiftDiffusion(SyntheticGenerator):
             k_virt = max(1, bsz // m)
             used = k_virt * m
             t_low, t_high = self.p.slerp_range
+            cached_b_specs: dict[int, tuple[torch.Tensor, ...]] = {}
 
             with torch.no_grad():
                 a_idx = torch.arange(k_virt, device=device) % bsz
                 labels = self._batch_labels
-                b_idx = self._select_partner_indices(mid_frames, labels, a_idx, device)
-                lam = t_low + (t_high - t_low) * torch.rand((k_virt, 1, 1), device=device, dtype=mid_frames.dtype)
-                # Expand across M recordings per virtual speaker; prefer distinct same-speaker utterances if present
-                a_rep = a_idx.repeat_interleave(m)
-                b_rep = b_idx.repeat_interleave(m)
-                if (self.p.disjoint_halves or self.p.asymmetric_crop) and labels is not None and len(labels) == bsz and m > 1:
-                    lbl_cpu = labels.cpu().tolist()
+                persistent_crp = (
+                    self._is_persistent_crp()
+                    and labels is not None
+                    and len(labels) == bsz
+                )
+                if persistent_crp and self._crp_state is None and self._real_w_norm is not None:
+                    self._init_or_sync_crp(self._real_w_norm.t())
+
+                if persistent_crp and self._crp_state is not None:
+                    lbl_cpu = labels.detach().cpu().tolist()
                     by_spk: dict[int, list[int]] = {}
                     for i_u, s_u in enumerate(lbl_cpu):
                         by_spk.setdefault(int(s_u), []).append(i_u)
-                    a_list = a_rep.cpu().tolist()
-                    b_list = b_rep.cpu().tolist()
+
+                    # Refresh rolling CPU prefix bank (one sample per speaker in batch)
+                    if is_g_step:
+                        layers_ref = tuple(x.detach() for x in prefix_out) if prefix_out else (mid_frames.detach(),)
+                        bank_cap = int(self.p.crp_bank_size)
+                        for spk_u, idxs_u in by_spk.items():
+                            pick = idxs_u[0]
+                            q = self._prefix_bank.get(spk_u)
+                            if q is None:
+                                q = deque(maxlen=bank_cap)
+                                self._prefix_bank[spk_u] = q
+                            q.append(tuple(layer_t[pick].cpu() for layer_t in layers_ref))
+                        self._crp_state.begin_batch_stats(bsz)
+
+                    a_list: list[int] = []
+                    b_list: list[int] = []
+                    lam_vals: list[float] = []
+                    seen_batch_cols: set[int] = set()
+                    t_len = mid_frames.shape[1]
                     for k_i in range(k_virt):
-                        a0 = a_list[k_i * m]
-                        b0 = b_list[k_i * m]
-                        a_pool = [i_u for i_u in by_spk.get(int(lbl_cpu[a0]), []) if i_u != a0]
-                        b_pool = [i_u for i_u in by_spk.get(int(lbl_cpu[b0]), []) if i_u != b0]
-                        for r in range(1, m):
-                            if a_pool:
-                                a_list[k_i * m + r] = a_pool[(r - 1) % len(a_pool)]
+                        a0 = int(a_idx[k_i].item())
+                        spk_a = int(lbl_cpu[a0])
+                        a_pool = by_spk.get(spk_a, [a0])
+
+                        key, col, partner_spk, event = self._crp_state.select_pair(spk_a)
+                        # Avoid duplicate persistent identity in the same batch softmax when alternatives exist
+                        if key is not None and int(col) in seen_batch_cols:
+                            alt_keys = [
+                                ck for ck in self._crp_state.candidate_pairs.get(spk_a, [])
+                                if self._crp_state.pair_col.get(ck) not in seen_batch_cols
+                                and (
+                                    self._crp_state._other(ck, spk_a) in by_spk
+                                    or self._crp_state._other(ck, spk_a) in self._prefix_bank
+                                )
+                            ]
+                            if alt_keys:
+                                key = alt_keys[0]
+                                col = self._crp_state.pair_col[key]
+                                partner_spk = self._crp_state._other(key, spk_a)
+                                event = "reuse" if key in self._crp_state.created_pairs else "new"
+
+                        partner_in_batch = partner_spk is not None and int(partner_spk) in by_spk
+                        partner_in_bank = partner_spk is not None and int(partner_spk) in self._prefix_bank
+                        if key is None or (not partner_in_batch and not partner_in_bank):
+                            # Early warm-up fallback before partner appears in bank/batch
+                            b0 = (a0 + 1 + k_i) % bsz
+                            if lbl_cpu[b0] == spk_a:
+                                b0 = (a0 + 1) % bsz
+                            b_pool = by_spk.get(int(lbl_cpu[b0]), [b0])
+                            lam_val = float(t_low + (t_high - t_low) * torch.rand((), device=device).item())
+                        else:
+                            p_spk = int(partner_spk)
+                            seen_batch_cols.add(int(col))
+                            if key not in self._crp_state.pair_t:
+                                self._crp_state.pair_t[key] = float(
+                                    t_low + (t_high - t_low) * torch.rand((), device=device).item()
+                                )
+                            lam_canonical = float(self._crp_state.pair_t[key])
+                            # Anchor pair_t to min(key) so {s, j} defines a single consistent voice
+                            lam_val = lam_canonical if spk_a <= p_spk else (1.0 - lam_canonical)
+                            b_pool = by_spk.get(p_spk, [])
+                            if is_g_step:
+                                self._crp_state.commit_visit(
+                                    key,
+                                    col,
+                                    event,
+                                    source="batch" if partner_in_batch else "bank",
+                                )
+                                self._crp_pending_dev = device
+
+                        lam_vals.append(lam_val)
+                        bank_list = list(self._prefix_bank.get(int(partner_spk), ())) if partner_spk is not None else []
+                        for r in range(m):
+                            idx_r = k_i * m + r
+                            a_list.append(a_pool[r % len(a_pool)])
                             if b_pool:
-                                b_list[k_i * m + r] = b_pool[(r - 1) % len(b_pool)]
+                                b_list.append(b_pool[r % len(b_pool)])
+                            else:
+                                b_list.append(-1)
+                                cached_b_specs[idx_r] = bank_list[r % len(bank_list)]
+
                     a_rep = torch.tensor(a_list, device=device, dtype=torch.long)
                     b_rep = torch.tensor(b_list, device=device, dtype=torch.long)
-                lam_rep = lam.repeat_interleave(m, dim=0)
+                    lam = torch.tensor(lam_vals, device=device, dtype=mid_frames.dtype).view(k_virt, 1, 1)
+                    lam_rep = lam.repeat_interleave(m, dim=0)
+                else:
+                    b_idx = self._select_partner_indices(mid_frames, labels, a_idx, device)
+                    lam = t_low + (t_high - t_low) * torch.rand((k_virt, 1, 1), device=device, dtype=mid_frames.dtype)
+                    # Expand across M recordings per virtual speaker; prefer distinct same-speaker utterances if present
+                    a_rep = a_idx.repeat_interleave(m)
+                    b_rep = b_idx.repeat_interleave(m)
+                    if (self.p.disjoint_halves or self.p.asymmetric_crop) and labels is not None and len(labels) == bsz and m > 1:
+                        lbl_cpu = labels.cpu().tolist()
+                        by_spk = {}
+                        for i_u, s_u in enumerate(lbl_cpu):
+                            by_spk.setdefault(int(s_u), []).append(i_u)
+                        a_list = a_rep.cpu().tolist()
+                        b_list = b_rep.cpu().tolist()
+                        for k_i in range(k_virt):
+                            a0 = a_list[k_i * m]
+                            b0 = b_list[k_i * m]
+                            a_pool = [i_u for i_u in by_spk.get(int(lbl_cpu[a0]), []) if i_u != a0]
+                            b_pool = [i_u for i_u in by_spk.get(int(lbl_cpu[b0]), []) if i_u != b0]
+                            for r in range(1, m):
+                                if a_pool:
+                                    a_list[k_i * m + r] = a_pool[(r - 1) % len(a_pool)]
+                                if b_pool:
+                                    b_list[k_i * m + r] = b_pool[(r - 1) % len(b_pool)]
+                        a_rep = torch.tensor(a_list, device=device, dtype=torch.long)
+                        b_rep = torch.tensor(b_list, device=device, dtype=torch.long)
+                    lam_rep = lam.repeat_interleave(m, dim=0)
                 t_len = mid_frames.shape[1]
                 roll_step = max(1, t_len // (m + 1))
 
@@ -691,9 +879,20 @@ class SessionShiftDiffusion(SyntheticGenerator):
                             st_t = int(t_starts[idx_r].item())
                             t_mask[idx_r, st_t : st_t + n_tmask, :] = 0.0
 
-            def _blend_layer(h: torch.Tensor) -> torch.Tensor:
+            def _blend_layer(h: torch.Tensor, layer_pos: int = -1) -> torch.Tensor:
                 ha = h[a_rep]
-                hb = h[b_rep]
+                if cached_b_specs:
+                    hb = h[b_rep.clamp(min=0)].clone()
+                    for idx_r, layers_cpu in cached_b_specs.items():
+                        lp = layer_pos if 0 <= layer_pos < len(layers_cpu) else (len(layers_cpu) - 1)
+                        src_t = layers_cpu[lp].to(device=h.device, dtype=h.dtype)
+                        if src_t.shape[0] > t_len:
+                            src_t = src_t[:t_len]
+                        elif src_t.shape[0] < t_len:
+                            src_t = F.pad(src_t, (0, 0, 0, t_len - src_t.shape[0]))
+                        hb[idx_r] = src_t
+                else:
+                    hb = h[b_rep]
                 if crop_bounds is not None:
                     ha_parts, hb_parts = [], []
                     for idx_r, (s0, s1) in enumerate(crop_bounds):
@@ -745,7 +944,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
                     blended = blended * valid_mask.to(dtype=blended.dtype)
                 return blended
 
-            xs_blend = _blend_layer(mid_frames)
+            xs_blend = _blend_layer(mid_frames, -1)
             with torch.no_grad():
                 f_fp32 = xs_blend.detach().float()
                 if valid_mask is not None:
@@ -823,7 +1022,7 @@ class SessionShiftDiffusion(SyntheticGenerator):
             if valid_mask is not None:
                 xs_shifted = xs_shifted * valid_mask.to(dtype=xs_shifted.dtype)
             if prefix_out is not None and len(prefix_out) > 1:
-                prefix_shifted = [_blend_layer(h) for h in prefix_out[:-1]]
+                prefix_shifted = [_blend_layer(h, li) for li, h in enumerate(prefix_out[:-1])]
                 out_dict: dict[str, object] = {"xs_shifted": xs_shifted, "prefix_shifted": prefix_shifted}
                 if valid_lens is not None:
                     out_dict["valid_lengths"] = valid_lens
@@ -980,10 +1179,28 @@ class SessionShiftDiffusion(SyntheticGenerator):
     def generate(self, embeddings, labels, classifier_weights):
         return None
 
+    def end_batch(self, main_update: bool = True) -> dict[str, float] | None:
+        if self._crp_state is None or not main_update or self._crp_pending_dev is None:
+            return None
+        stats = self._crp_state.synchronize_pending(self._crp_pending_dev)
+        self._crp_pending_dev = None
+        audit = self._crp_state.occupancy_audit()
+        self._epoch_audit_latest = dict(audit)
+        for k, v in audit.items():
+            self._last_metrics[k] = float(v)
+        return {**stats, **audit}
+
     def batch_metrics(self) -> dict[str, float] | None:
         return dict(self._last_metrics) if self._last_metrics else None
 
     def epoch_summary(self) -> dict | None:
-        if self._epoch_metrics_count == 0:
+        if self._epoch_metrics_count == 0 and not self._epoch_audit_latest:
             return None
-        return {k: round(v / self._epoch_metrics_count, 5) for k, v in self._epoch_metrics_sum.items()}
+        out = (
+            {k: round(v / self._epoch_metrics_count, 5) for k, v in self._epoch_metrics_sum.items()}
+            if self._epoch_metrics_count
+            else {}
+        )
+        for k, v in self._epoch_audit_latest.items():
+            out[k] = round(float(v), 5)
+        return out

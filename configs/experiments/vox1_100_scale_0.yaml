@@ -1,0 +1,8 @@
+# 100-Real + 0 Synthetic Scaling Arm (exact MFA-Conformer B0 baseline).
+
+base: vox1_100_b0.yaml
+name: vox1_100_scale_0
+
+output:
+  title: vox1_100_scale_0
+  save_top_k: 1

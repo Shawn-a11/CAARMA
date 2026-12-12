@@ -1,0 +1,26 @@
+# 100-speaker VoxCeleb1 Arm A: MFA-Conformer B0 (Pure Baseline, 1 x A100/A40).
+# Fixed 100-speaker manifest (~12k utts -> ~60 steps/epoch -> ~3,600 total steps over 60 epochs).
+# Warmup is scaled to 10% (~360 optimizer steps) with matched cosine decay from Ep 32 to Ep 59.
+
+base: no_synthetic.yaml
+name: vox1_100_b0
+
+data:
+  batch_size: 200
+  num_workers: 8
+
+optim:
+  epochs: 60
+  warmup_steps: 360
+  decay_after_epoch: 32
+  cosine_start_epoch: 32
+  min_lr: 1.0e-5
+  val_every_n_epochs: 5
+  val_dense_from_epoch: 55
+
+compute:
+  devices: 1
+
+output:
+  title: vox1_100_b0
+  save_top_k: 1

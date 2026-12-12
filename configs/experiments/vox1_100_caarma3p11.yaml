@@ -1,0 +1,27 @@
+# 100-speaker VoxCeleb1 Arm B: CAARMA 3.11 matched implementation (4 x A100/A40, global batch = 200).
+# Uses midpoint interpolation + HuBERT-Large Mixup D, shared_softmax=false, inverse_num_speakers weight,
+# and identical 60-epoch / 360-step warmup / Ep 32->59 cosine schedule for strict fairness against B0 & Pre-Pool HL.
+# Uses 4 GPUs x batch_size 50 (global batch = 200) to match 3.11 per-rank stats and keep HuBERT-Large safe in VRAM.
+
+base: caarma_3p11.yaml
+name: vox1_100_caarma3p11
+
+data:
+  batch_size: 50
+  num_workers: 4
+
+optim:
+  epochs: 60
+  warmup_steps: 360
+  decay_after_epoch: 32
+  cosine_start_epoch: 32
+  min_lr: 1.0e-5
+  val_every_n_epochs: 5
+  val_dense_from_epoch: 55
+
+compute:
+  devices: 4
+
+output:
+  title: vox1_100_caarma3p11
+  save_top_k: 1

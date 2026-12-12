@@ -1,0 +1,15 @@
+# Real-only Channel Shift control on 2-video scarce-session VoxCeleb1 (1,211 speakers x 2 videos).
+# Branches from the exact same before_ep16.ckpt as vox1_scarce2v_prepool_hl, using identical
+# Block-2 AdaIN CFM channel shifts, <4s true length masking, and LR schedule, with virtual_speakers=false
+# to isolate virtual-speaker mixing from real-only cross-video channel shift augmentation.
+
+base: vox1_scarce2v_prepool_hl.yaml
+name: vox1_scarce2v_shift_only
+
+generator:
+  params:
+    virtual_speakers: false
+
+output:
+  title: vox1_scarce2v_shift_only
+  save_top_k: 1

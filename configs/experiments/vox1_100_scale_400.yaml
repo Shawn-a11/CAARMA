@@ -1,0 +1,17 @@
+# 100-Real + 400 Synthetic Scaling Arm (fixed persistent bank K_syn=400, Powered CRP beta=0.5).
+
+base: vox1_100_prepool_hl.yaml
+name: vox1_100_scale_400
+
+generator:
+  params:
+    crp_mode: persistent_powered_crp
+    crp_beta: 0.5
+    crp_topk: 12
+    crp_max_identities: 400
+    crp_creation_mass_policy: count
+    crp_fixed_bank: true
+
+output:
+  title: vox1_100_scale_400
+  save_top_k: 1

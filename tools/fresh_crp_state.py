@@ -124,7 +124,8 @@ class PersistentSynthState:
                  lifecycle_collision_max_cos=1.01,
                  adaptive_alpha=False, adaptive_alpha_min=0.25,
                  adaptive_alpha_max=4.0, adaptive_alpha_gain=1.0,
-                 adaptive_alpha_target_useful=0.50):
+                 adaptive_alpha_target_useful=0.50,
+                 creation_mass_policy="popularity"):
         self.num_real = int(num_real)
         self.max_cols = int(max_cols)
         self.bank_size = int(bank_size)
@@ -132,13 +133,16 @@ class PersistentSynthState:
         self.crp_alpha = float(crp_alpha)
         self.crp_topk = int(crp_topk)
         self.reuse_policy = str(reuse_policy)
-        if self.reuse_policy not in {"popularity", "powered", "fisher_ucb"}:
+        if self.reuse_policy not in {"popularity", "powered", "uniform", "fisher_ucb"}:
             raise ValueError(
-                "reuse_policy must be 'popularity', 'powered', or 'fisher_ucb'"
+                "reuse_policy must be 'popularity', 'powered', 'uniform', or 'fisher_ucb'"
             )
         self.reuse_power = float(reuse_power)
-        if not 0.0 < self.reuse_power <= 1.0:
-            raise ValueError("reuse_power must be in (0, 1]")
+        if not 0.0 <= self.reuse_power <= 1.0:
+            raise ValueError("reuse_power must be in [0, 1]")
+        self.creation_mass_policy = str(creation_mass_policy)
+        if self.creation_mass_policy not in {"popularity", "count"}:
+            raise ValueError("creation_mass_policy must be 'popularity' or 'count'")
         self.candidate_pool = str(candidate_pool)
         self.cluster_size = int(cluster_size)
         if self.candidate_pool not in {"topk", "cluster"}:
@@ -549,6 +553,99 @@ class PersistentSynthState:
         self.last_stats = self._empty_stats()
         return newly_reserved
 
+    def seed_fixed_bank(self, target_cols, slerp_low=0.3, slerp_high=0.7, seed=42):
+        """Deterministically activate up to ``target_cols`` pairs round-robin across speakers.
+
+        Separates the created synthetic identity count (fixed to ``target_cols``) from the
+        subsequent exposure distribution governed by ``reuse_policy`` / ``reuse_power``.
+        """
+        cap = max(0, min(int(target_cols), self.max_cols))
+        if cap == 0:
+            return 0
+        # Build balanced round-robin candidate order: rank 0 for all speakers, then rank 1, etc.
+        ordered_keys = []
+        seen = set(self.created_pairs)
+        max_rank = max((len(v) for v in self.candidate_pairs.values()), default=0)
+        for rank in range(max_rank):
+            for s in range(self.num_real):
+                cands = self.candidate_pairs.get(s, ())
+                if rank < len(cands):
+                    k = cands[rank]
+                    if k not in seen:
+                        seen.add(k)
+                        ordered_keys.append(k)
+        # Reclaim unvisited candidate columns beyond existing created pairs, then fill round-robin
+        self.pair_col = {k: c for k, c in self.pair_col.items() if k in self.created_pairs}
+        self.col_pair = {c: k for k, c in self.pair_col.items()}
+        free_cols = iter(sorted(set(range(self.max_cols)) - set(self.col_pair)))
+        rng = random.Random(int(seed) + max(0, len(self.created_pairs)))
+        for key in ordered_keys:
+            if len(self.created_pairs) >= cap:
+                break
+            col = self.pair_col.get(key)
+            if col is None:
+                try:
+                    col = next(free_cols)
+                except StopIteration:
+                    break
+                self.pair_col[key] = col
+                self.col_pair[col] = key
+            self.created_pairs.add(key)
+            self.pair_created_epoch.setdefault(key, self.lifecycle_epoch)
+            if key not in self.pair_t:
+                self.pair_t[key] = float(slerp_low + (slerp_high - slerp_low) * rng.random())
+        # Keep remaining uncreated candidates out of creation when bank is pinned at cap
+        if len(self.created_pairs) >= cap:
+            created_set = set(self.created_pairs)
+            for s in range(self.num_real):
+                self.candidate_pairs[s] = [k for k in self.candidate_pairs.get(s, ()) if k in created_set]
+        self._rebuild_pairs_by_speaker()
+        return len(self.created_pairs)
+
+    def occupancy_audit(self):
+        """Return separate identity creation metrics and exposure distribution metrics."""
+        n_alloc = len(self.pair_col)
+        n_created = len(self.created_pairs)
+        visits = sorted(int(self.pair_visits[k]) for k in self.created_pairs if self.pair_visits[k] > 0)
+        total_v = float(sum(visits))
+        n_v = len(visits)
+        if n_v > 1 and total_v > 0.0:
+            probs = [v / total_v for v in visits]
+            raw_ent = -sum(p * math.log(p + 1e-12) for p in probs)
+            norm_ent = raw_ent / math.log(n_v)
+            perplexity = math.exp(raw_ent)
+            gini_num = sum((2 * (i + 1) - n_v - 1) * v for i, v in enumerate(visits))
+            gini = float(gini_num) / (float(n_v) * total_v)
+        elif n_v == 1 and total_v > 0.0:
+            norm_ent = 0.0
+            perplexity = 1.0
+            gini = 0.0
+        else:
+            norm_ent = 0.0
+            perplexity = 0.0
+            gini = 0.0
+        median_v = float(visits[n_v // 2]) if n_v else 0.0
+        p90_v = float(visits[min(n_v - 1, int(math.floor(0.9 * (n_v - 1))))]) if n_v else 0.0
+        eff_beta = 0.0 if self.reuse_policy == "uniform" else (
+            self.reuse_power if self.reuse_policy == "powered" else 1.0
+        )
+        return {
+            "crp_num_allocated": float(n_alloc),
+            "crp_num_created": float(n_created),
+            "crp_capacity": float(self.max_cols),
+            "crp_creation_utilization": float(n_created) / float(max(1, self.max_cols)),
+            "crp_beta": float(eff_beta),
+            "crp_total_visits": float(total_v),
+            "crp_mean_visits": float(total_v) / float(max(1, n_v)),
+            "crp_min_visits": float(visits[0]) if n_v else 0.0,
+            "crp_median_visits": median_v,
+            "crp_p90_visits": p90_v,
+            "crp_max_visits": float(visits[-1]) if n_v else 0.0,
+            "crp_pair_visit_entropy": float(norm_ent),
+            "crp_exposure_perplexity": float(perplexity),
+            "crp_exposure_gini": float(gini),
+        }
+
     @staticmethod
     def _key(s, j):
         return frozenset((int(s), int(j))) if s != j else frozenset((int(s),))
@@ -799,6 +896,8 @@ class PersistentSynthState:
 
     def _reuse_mass(self, key):
         """Occupancy mass used by create-vs-reuse and reusable-class sampling."""
+        if self.reuse_policy == "uniform" or self.reuse_power == 0.0:
+            return 1.0
         visits = float(max(1, self.pair_visits[key]))
         if self.reuse_policy == "powered":
             return visits ** self.reuse_power
@@ -832,7 +931,10 @@ class PersistentSynthState:
         novel = [k for k in assigned if k not in self.created_pairs]
 
         if existing and novel:
-            existing_mass = sum(self._reuse_mass(key) for key in existing)
+            if self.creation_mass_policy == "count":
+                existing_mass = float(len(existing))
+            else:
+                existing_mass = sum(self._reuse_mass(key) for key in existing)
             p_new = self.effective_alpha / (
                 existing_mass + self.effective_alpha
             )
@@ -1162,6 +1264,7 @@ class PersistentSynthState:
             "crp_topk": self.crp_topk,
             "reuse_policy": self.reuse_policy,
             "reuse_power": self.reuse_power,
+            "creation_mass_policy": self.creation_mass_policy,
             "candidate_pool": self.candidate_pool,
             "cluster_size": self.cluster_size,
             "source_policy": self.source_policy,
@@ -1276,6 +1379,7 @@ class PersistentSynthState:
         self.crp_topk = int(state.get("crp_topk", self.crp_topk))
         self.reuse_policy = state.get("reuse_policy", self.reuse_policy)
         self.reuse_power = float(state.get("reuse_power", self.reuse_power))
+        self.creation_mass_policy = str(state.get("creation_mass_policy", self.creation_mass_policy))
         self.candidate_pool = state.get(
             "candidate_pool", self.candidate_pool
         )

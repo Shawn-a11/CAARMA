@@ -714,6 +714,158 @@ class SessionShiftRuntimeTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(shifted_emb.grad).all())
         self.assertGreater(float(F.normalize(shifted_emb.grad, dim=1).norm().item()), 0.0)
 
+    def test_persistent_powered_crp_and_prefix_bank_roundtrip(self):
+        import random
+
+        import torch
+        from tools.audit_crp_occupancy import _find_synth_states
+
+        from caarma.components.losses import AMSoftmax, AMSoftmaxParams
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+
+        torch.manual_seed(31)
+        random.seed(31)
+        dim, emb_dim, n_spk = 16, 12, 10
+        summaries, labels, vids = [], [], []
+        for spk in range(n_spk):
+            base = torch.randn(dim) * 1.2
+            for v in range(2):
+                shift = torch.randn(dim) * 0.25
+                for _ in range(2):
+                    summaries.append(base + shift + torch.randn(dim) * 0.08)
+                    labels.append(spk)
+                    vids.append(spk * 10 + v)
+        s_t = torch.stack(summaries)
+        y_t = torch.tensor(labels, dtype=torch.long)
+        v_t = torch.tensor(vids, dtype=torch.long)
+        loss_fn = AMSoftmax(AMSoftmaxParams(margin=0.2, scale=20.0), num_speakers=n_spk, embedding_dim=emb_dim)
+
+        for crp_mode, beta in (
+            ("persistent_uniform", 0.0),
+            ("persistent_crp", 1.0),
+            ("persistent_powered_crp", 0.75),
+            ("persistent_powered_crp", 0.5),
+        ):
+            params = SessionShiftDiffusionParams(
+                layer_idx=2,
+                mode="cfm",
+                fit_epoch=0,
+                hidden=32,
+                cfm_steps=20,
+                cfm_batch=16,
+                sample_steps=2,
+                shift_scale=1.0,
+                ramp_epochs=0,
+                invariance_weight=0.05,
+                virtual_speakers=True,
+                sessions_per_virtual=3,
+                cross_session_proto=True,
+                asymmetric_crop=True,
+                affine_film=True,
+                crp_mode=crp_mode,
+                crp_alpha=2.0,
+                crp_beta=beta,
+                crp_topk=4,
+                crp_max_identities=20,
+                crp_creation_mass_policy="count",
+                seed=31,
+            )
+            gen = SessionShiftDiffusion(params, mid_dim=dim)
+            gen.on_epoch_start(0, loss_fn.W)
+            state, _ = gen.fit_sessions(s_t, y_t, v_t)
+            gen.load_state(state)
+
+            # Warm bank on all speakers, then run a batch with only a subset so bank fallback runs
+            warm_labels = torch.arange(n_spk, dtype=torch.long)
+            gen.begin_batch(0, 0, 0, {"mapped_id": warm_labels})
+            mid_warm = torch.randn(n_spk, 12, dim, requires_grad=True)
+            pref_warm = torch.randn(n_spk, 12, dim, requires_grad=True)
+            out_w = gen.make_mid_shift(mid_warm, prefix_out=[pref_warm, mid_warm])
+            assert isinstance(out_w, dict)
+            stats_w = gen.end_batch(main_update=True)
+            assert stats_w is not None
+
+            sub_labels = torch.tensor([0, 1, 2, 0, 1, 2, 0, 1, 2], dtype=torch.long)
+            gen.begin_batch(0, 1, 0, {"mapped_id": sub_labels})
+            mid_sub = torch.randn(9, 12, dim, requires_grad=True)
+            pref_sub = torch.randn(9, 12, dim, requires_grad=True)
+            with torch.autograd.set_detect_anomaly(True):
+                out_s = gen.make_mid_shift(mid_sub, prefix_out=[pref_sub, mid_sub])
+                assert isinstance(out_s, dict)
+                out_s["xs_shifted"].pow(2).mean().backward()  # type: ignore[union-attr]
+            self.assertIsNotNone(mid_sub.grad)
+            stats_s = gen.end_batch(main_update=True)
+            assert stats_s is not None
+            self.assertGreater(stats_s["crp_num_created"], 0.0)
+            self.assertAlmostEqual(stats_s["crp_beta"], beta, places=5)
+            ep_sum = gen.epoch_summary()
+            assert ep_sum is not None
+            self.assertIn("crp_exposure_gini", ep_sum)
+
+        # Checkpoint roundtrip + audit_crp_occupancy discovery
+        ckpt = gen.checkpoint_state()
+        assert ckpt is not None
+        self.assertEqual(len(_find_synth_states(ckpt)), 1)
+        gen2 = SessionShiftDiffusion(params, mid_dim=dim)
+        gen2.restore_checkpoint_state(ckpt, torch.device("cpu"))
+        assert gen2._crp_state is not None
+        self.assertEqual(gen2._crp_state.total_pair_visits, gen._crp_state.total_pair_visits)
+
+    def test_fixed_bank_scaling_and_exposure_gini_separation(self):
+        import random
+
+        import torch
+
+        from caarma.components.session_shift_diffusion import SessionShiftDiffusion, SessionShiftDiffusionParams
+
+        def _run_exposure(beta: float, fixed_k: int) -> dict[str, float]:
+            torch.manual_seed(77)
+            random.seed(77)
+            dim, n_spk = 16, 12
+            w = torch.randn(dim, n_spk)
+            summaries, labels, vids = [], [], []
+            for spk in range(n_spk):
+                for v in range(2):
+                    for _ in range(2):
+                        summaries.append(torch.randn(dim))
+                        labels.append(spk)
+                        vids.append(spk * 10 + v)
+            params = SessionShiftDiffusionParams(
+                layer_idx=2,
+                mode="gaussian",
+                fit_epoch=0,
+                sample_steps=2,
+                virtual_speakers=True,
+                sessions_per_virtual=3,
+                crp_mode="persistent_powered_crp",
+                crp_beta=beta,
+                crp_topk=11,
+                crp_max_identities=fixed_k,
+                crp_creation_mass_policy="count",
+                crp_fixed_bank=True,
+                seed=77,
+            )
+            gen = SessionShiftDiffusion(params, mid_dim=dim)
+            gen.on_epoch_start(0, w)
+            state, _ = gen.fit_sessions(torch.stack(summaries), torch.tensor(labels), torch.tensor(vids))
+            gen.load_state(state)
+            gen.on_epoch_start(0, w)
+            for step in range(30):
+                lbl = torch.arange(n_spk, dtype=torch.long)
+                gen.begin_batch(0, step, 0, {"mapped_id": lbl})
+                gen.make_mid_shift(torch.randn(n_spk, 8, dim, requires_grad=True))
+                gen.end_batch(main_update=True)
+            assert gen._crp_state is not None
+            return gen._crp_state.occupancy_audit()
+
+        for k_syn in (10, 40):
+            a0 = _run_exposure(0.0, k_syn)
+            a1 = _run_exposure(1.0, k_syn)
+            self.assertEqual(int(a0["crp_num_created"]), k_syn)
+            self.assertEqual(int(a1["crp_num_created"]), k_syn)
+            self.assertGreater(a1["crp_exposure_gini"], a0["crp_exposure_gini"])
+            self.assertGreater(a0["crp_exposure_perplexity"], a1["crp_exposure_perplexity"])
+
 
 if __name__ == "__main__":
     unittest.main()

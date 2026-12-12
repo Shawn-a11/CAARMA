@@ -1,0 +1,32 @@
+# 100-speaker VoxCeleb1 Arm C: Block-2 Pre-Pool HL (1 x A100/A40, batch_size=200).
+# Strict 100-speaker isolation: Flow, real-shift bank, pairing pool, and stats only access the 100-speaker manifest.
+# Identical 60-epoch / 360-step warmup / Ep 32->59 cosine schedule to Arms A and B.
+
+base: vox1_full_prepool_high_leverage.yaml
+name: vox1_100_prepool_hl
+
+data:
+  batch_size: 200
+  num_workers: 8
+
+generator:
+  params:
+    fit_epoch: 16
+    refit_every_epochs: 8
+    ramp_epochs: 4
+
+optim:
+  epochs: 60
+  warmup_steps: 360
+  decay_after_epoch: 32
+  cosine_start_epoch: 32
+  min_lr: 1.0e-5
+  val_every_n_epochs: 5
+  val_dense_from_epoch: 55
+
+compute:
+  devices: 1
+
+output:
+  title: vox1_100_prepool_hl
+  save_top_k: 1
