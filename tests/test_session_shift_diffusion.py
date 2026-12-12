@@ -116,6 +116,19 @@ class SessionShiftConfigSchemaTest(unittest.TestCase):
                 per_spk_vids.setdefault(parts[-3], set()).add(parts[-2])
             self.assertEqual({k: len(v) for k, v in per_spk_vids.items()}, {"id10001": 2, "id10002": 2})
 
+    def test_val_schedule_preserves_run_hash_and_validates(self) -> None:
+        base = load_config(ROOT / "configs/experiments/vox1_scarce2v_b0.yaml")
+        dense = load_config(
+            ROOT / "configs/experiments/vox1_scarce2v_b0.yaml",
+            overrides=["optim.val_every_n_epochs=1", "optim.val_dense_from_epoch=null"],
+        )
+        self.assertEqual(run_hash(base), run_hash(dense))
+        with self.assertRaises(ConfigError):
+            load_config(
+                ROOT / "configs/experiments/vox1_scarce2v_b0.yaml",
+                overrides=["optim.val_every_n_epochs=0"],
+            )
+
 
 class SessionShiftRuntimeTest(unittest.TestCase):
     def setUp(self):

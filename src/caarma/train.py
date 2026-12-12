@@ -323,8 +323,24 @@ class CaarmaTask(LightningModule):
             if len(cuda_states) == torch.cuda.device_count():
                 torch.cuda.set_rng_state_all(cuda_states)
 
+    def _configure_epoch_validation(self) -> None:
+        o = self.config.optim
+        every = int(o.val_every_n_epochs)
+        dense_from = o.val_dense_from_epoch
+        if (every <= 1 and dense_from is None) or self.trainer is None:
+            return
+        ep = int(self.current_epoch)
+        should_val = (
+            (dense_from is not None and ep >= int(dense_from))
+            or ep == 15
+            or ep == int(o.epochs) - 1
+            or (ep + 1) % max(1, every) == 0
+        )
+        self.trainer.check_val_every_n_epoch = 1 if should_val else 10_000
+
     def on_train_epoch_start(self):
         self._restore_pending_rng_state()
+        self._configure_epoch_validation()
         self._maybe_fit_components()
         self.generator.on_epoch_start(self.current_epoch, self.loss.W)
         if hasattr(self.structure, "set_epoch"):
@@ -813,6 +829,7 @@ def run_training(config_path: str | Path, *, overrides: Sequence[str] = (), smok
         logger=False, num_sanity_val_steps=0, sync_batchnorm=c.sync_batchnorm, precision=c.precision,
         callbacks=[] if smoke else [checkpoint, last5_checkpoint], enable_checkpointing=not smoke,
         default_root_dir=str(run_dir), reload_dataloaders_every_n_epochs=1, log_every_n_steps=25,
+        check_val_every_n_epoch=int(config.optim.val_every_n_epochs),
         benchmark=True, deterministic=False, max_steps=smoke_steps if smoke else -1,
         limit_val_batches=0 if smoke else 1.0)
     trainer.fit(task, datamodule=datamodule, ckpt_path=ckpt_path)

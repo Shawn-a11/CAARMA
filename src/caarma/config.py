@@ -128,6 +128,8 @@ class OptimConfig(_StrictConfigModel):
     cosine_start_epoch: Optional[StrictIntVal] = Field(default=None, json_schema_extra={"omit_if_none": True})
     min_lr: Optional[StrictFloatVal] = Field(default=None, json_schema_extra={"omit_if_none": True})
     epochs: StrictIntVal = 30
+    val_every_n_epochs: StrictIntVal = Field(default=1, json_schema_extra=_no_hash())
+    val_dense_from_epoch: Optional[StrictIntVal] = Field(default=None, json_schema_extra=_no_hash())
 
     @model_validator(mode="after")
     def _check(self) -> OptimConfig:
@@ -143,6 +145,10 @@ class OptimConfig(_StrictConfigModel):
             raise ValueError("optim.cosine_start_epoch must lie in [0, epochs)")
         if self.min_lr is not None and (self.min_lr < 0 or self.min_lr > self.lr):
             raise ValueError("optim.min_lr must lie in [0, lr]")
+        if self.val_every_n_epochs < 1:
+            raise ValueError("optim.val_every_n_epochs must be >= 1")
+        if self.val_dense_from_epoch is not None and self.val_dense_from_epoch < 0:
+            raise ValueError("optim.val_dense_from_epoch must be >= 0")
         return self
 
 

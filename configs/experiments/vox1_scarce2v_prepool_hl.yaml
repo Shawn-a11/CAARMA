@@ -20,6 +20,8 @@ optim:
   cosine_start_epoch: 32
   min_lr: 1.0e-5
   epochs: 60
+  val_every_n_epochs: 5
+  val_dense_from_epoch: 55
 
 compute:
   devices: 1
